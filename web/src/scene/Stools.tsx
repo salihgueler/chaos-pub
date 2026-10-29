@@ -1,14 +1,9 @@
 import { PALETTE, ROOM } from "./theme";
+import { seatPosition } from "./layout";
 
 /** Five round stools with dark green cushions along the far curve, left to right from the bartender's side. */
 export function Stools(): React.JSX.Element {
-  const positions = Array.from({ length: ROOM.stoolCount }, (_, i) => {
-    // Spread across the far half-circle, leaving a margin at both ends.
-    const t = (i + 0.5) / ROOM.stoolCount; // 0..1
-    const [lo, hi] = ROOM.stoolSpread;
-    const angle = Math.PI * (lo + (hi - lo) * t); // from right (0) around to left (PI), z negative
-    return [Math.cos(angle) * ROOM.stoolRadius, 0, -Math.sin(angle) * ROOM.stoolRadius] as const;
-  });
+  const positions = Array.from({ length: ROOM.stoolCount }, (_, i) => seatPosition(i));
   return (
     <group>
       {positions.map(([x, , z], i) => (

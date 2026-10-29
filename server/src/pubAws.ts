@@ -1,0 +1,360 @@
+/**
+ * Every AWS call the game makes, one function each, named after the PRD step.
+ * No game logic here; `game.ts` decides when to call what. Each function states
+ * which emulator behaviour it relies on, so the fidelity report can point at it.
+ */
+import {
+  ChangeMessageVisibilityCommand,
+  DeleteMessageCommand,
+  GetQueueAttributesCommand,
+  ReceiveMessageCommand,
+  SendMessageCommand,
+} from "@aws-sdk/client-sqs";
+import {
+  ConditionalCheckFailedException,
+  GetItemCommand,
+  PutItemCommand,
+  UpdateItemCommand,
+} from "@aws-sdk/client-dynamodb";
+import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { PutEventsCommand } from "@aws-sdk/client-eventbridge";
+import { PutMetricDataCommand } from "@aws-sdk/client-cloudwatch";
+import { PRICES, type Drink } from "@chaos-pub/shared";
+import type { AwsClients } from "./emulator.js";
+import { NAMES } from "./bootstrap.js";
+
+export interface OrderBody {
+  readonly patronId: string;
+  readonly drink: Drink;
+  readonly orderNo: number;
+  /**
+   * Which night this order belongs to. The queue has ContentBasedDeduplication on,
+   * so without this a restarted night with the same seed resends identical bodies
+   * within the 5-minute window and SQS drops them (fidelity 4 works on 1.0.54, and
+   * on AWS). Same night, same patron, same order text still dedups, as intended.
+   */
+  readonly night: number;
+}
+
+export interface ReceivedOrder extends OrderBody {
+  readonly messageId: string;
+  readonly receiptHandle: string;
+  readonly receiveCount: number;
+}
+
+export type TabStatus = "OPEN" | "SETTLED" | "WALKED_OUT";
+
+export interface Tab {
+  readonly patronId: string;
+  readonly name: string;
+  readonly seat: number;
+  readonly status: TabStatus;
+  readonly owed: number;
+  readonly drinks: number;
+  readonly lastReceipt: string;
+}
+
+export class PubAws {
+  constructor(
+    private readonly aws: AwsClients,
+    private readonly ordersQueueUrl: string,
+    private readonly announcementsQueueUrl: string,
+    private readonly walkoutsQueueUrl: string,
+  ) {}
+
+  // SQS ---------------------------------------------------------------------
+
+  /** PRD 6.2: a patron orders. Behaviour 1 (FIFO within a group), 4 (content-based dedup). */
+  async sendOrder(order: OrderBody): Promise<string> {
+    const r = await this.aws.sqs.send(
+      new SendMessageCommand({
+        QueueUrl: this.ordersQueueUrl,
+        MessageGroupId: order.patronId,
+        MessageBody: JSON.stringify(order),
+      }),
+    );
+    return r.MessageId ?? "";
+  }
+
+  /** PRD 6.4 Take order: long poll, max 1. Behaviour 3 (visibility timeout starts now). */
+  async takeOrder(waitSeconds = 1): Promise<ReceivedOrder | null> {
+    const r = await this.aws.sqs.send(
+      new ReceiveMessageCommand({
+        QueueUrl: this.ordersQueueUrl,
+        MaxNumberOfMessages: 1,
+        WaitTimeSeconds: waitSeconds,
+        MessageSystemAttributeNames: ["ApproximateReceiveCount"],
+      }),
+    );
+    const m = r.Messages?.[0];
+    if (!m?.Body || !m.ReceiptHandle) return null;
+    const body = JSON.parse(m.Body) as OrderBody;
+    return {
+      ...body,
+      messageId: m.MessageId ?? "",
+      receiptHandle: m.ReceiptHandle,
+      receiveCount: Number.parseInt(m.Attributes?.ApproximateReceiveCount ?? "1", 10),
+    };
+  }
+
+  /** PRD 6.4 Serve, last step. */
+  async completeOrder(receiptHandle: string): Promise<void> {
+    await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.ordersQueueUrl, ReceiptHandle: receiptHandle }));
+  }
+
+  /**
+   * Give a ticket back early. NOT available on 1.0.54: ChangeMessageVisibility is
+   * NotImplemented (found while writing the DLQ test), so a refused drink waits out
+   * the full visibility timeout instead. Kept so the game can try it and fall back.
+   */
+  async returnOrder(receiptHandle: string): Promise<boolean> {
+    try {
+      await this.aws.sqs.send(
+        new ChangeMessageVisibilityCommand({ QueueUrl: this.ordersQueueUrl, ReceiptHandle: receiptHandle, VisibilityTimeout: 0 }),
+      );
+      return true;
+    } catch (e) {
+      if (e instanceof Error && e.name === "NotImplemented") return false;
+      throw e;
+    }
+  }
+
+  /**
+   * PRD 6.6, the real path on 1.0.54: read the HappyHour envelopes the rule
+   * delivered to the announcements queue and fan each out to the FIFO queue in the
+   * patron's own group. Returns how many were fanned out.
+   */
+  async fanOutAnnouncements(drinkFor: (patronId: string) => Drink = () => "beer"): Promise<number> {
+    const r = await this.aws.sqs.send(
+      new ReceiveMessageCommand({ QueueUrl: this.announcementsQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0 }),
+    );
+    let n = 0;
+    for (const m of r.Messages ?? []) {
+      if (!m.Body || !m.ReceiptHandle) continue;
+      const envelope = JSON.parse(m.Body) as { "detail-type"?: string; detail?: { patronId?: string } };
+      const patronId = envelope.detail?.patronId;
+      if (envelope["detail-type"] === "HappyHour" && patronId) {
+        await this.sendOrder({ patronId, drink: drinkFor(patronId), orderNo: 0, night: Date.now() % 1_000_000 });
+        n += 1;
+      }
+      await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.announcementsQueueUrl, ReceiptHandle: m.ReceiptHandle }));
+    }
+    return n;
+  }
+
+  /**
+   * The redrive policy is stored but not applied on 1.0.54 (fidelity 5), so the game
+   * moves an order to the walkouts queue itself once it has been received
+   * maxReceiveCount+1 times. Same end state as a real DLQ, done by hand.
+   */
+  async walkOut(order: ReceivedOrder): Promise<void> {
+    await this.aws.sqs.send(
+      new SendMessageCommand({
+        QueueUrl: this.walkoutsQueueUrl,
+        MessageGroupId: order.patronId,
+        MessageDeduplicationId: `${order.messageId}-${order.receiveCount}`,
+        MessageBody: JSON.stringify({ patronId: order.patronId, drink: order.drink, orderNo: order.orderNo, night: order.night, receiveCount: order.receiveCount }),
+      }),
+    );
+    await this.completeOrder(order.receiptHandle);
+  }
+
+  async walkoutsDepth(): Promise<number> {
+    return (await this.queueDepth(this.walkoutsQueueUrl)).visible;
+  }
+
+  /**
+   * PRD 6.9 closing time and a fresh start: PurgeQueue is NotImplemented on 1.0.54,
+   * so clearing the bar is receive-and-delete until the queue answers empty.
+   * Visible messages only; an in-flight one reappears after its timeout.
+   */
+  async drainOrders(): Promise<number> {
+    let n = 0;
+    for (;;) {
+      const r = await this.aws.sqs.send(
+        new ReceiveMessageCommand({ QueueUrl: this.ordersQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0 }),
+      );
+      const messages = r.Messages ?? [];
+      if (messages.length === 0) return n;
+      for (const m of messages) {
+        if (m.ReceiptHandle) await this.completeOrder(m.ReceiptHandle);
+        n += 1;
+      }
+    }
+  }
+
+  async queueDepth(queueUrl = this.ordersQueueUrl): Promise<{ visible: number; inFlight: number }> {
+    const r = await this.aws.sqs.send(
+      new GetQueueAttributesCommand({
+        QueueUrl: queueUrl,
+        AttributeNames: ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"],
+      }),
+    );
+    return {
+      visible: Number.parseInt(r.Attributes?.ApproximateNumberOfMessages ?? "0", 10),
+      inFlight: Number.parseInt(r.Attributes?.ApproximateNumberOfMessagesNotVisible ?? "0", 10),
+    };
+  }
+
+  // DynamoDB ----------------------------------------------------------------
+
+  /** PRD 6.2: on arrival, the tab item. */
+  async openTab(patronId: string, name: string, seat: number): Promise<void> {
+    await this.aws.dynamo.send(
+      new PutItemCommand({
+        TableName: NAMES.tabsTable,
+        Item: {
+          patronId: { S: patronId },
+          name: { S: name },
+          seat: { N: String(seat) },
+          status: { S: "OPEN" },
+          owed: { N: "0" },
+          drinks: { N: "0" },
+          lastReceipt: { S: "" },
+        },
+      }),
+    );
+  }
+
+  async readTab(patronId: string): Promise<Tab | null> {
+    const r = await this.aws.dynamo.send(new GetItemCommand({ TableName: NAMES.tabsTable, Key: { patronId: { S: patronId } }, ConsistentRead: true }));
+    const i = r.Item;
+    if (!i) return null;
+    return {
+      patronId,
+      name: i.name?.S ?? "",
+      seat: Number.parseInt(i.seat?.N ?? "0", 10),
+      status: (i.status?.S as TabStatus | undefined) ?? "OPEN",
+      owed: Number.parseFloat(i.owed?.N ?? "0"),
+      drinks: Number.parseInt(i.drinks?.N ?? "0", 10),
+      lastReceipt: i.lastReceipt?.S ?? "",
+    };
+  }
+
+  /**
+   * PRD 6.4 Serve: charge the tab once per receipt handle. Behaviour 6: a second
+   * attempt with the same handle fails on the condition and changes nothing.
+   * Returns false when the condition failed (the "tab protected" moment).
+   */
+  async chargeTab(patronId: string, drink: Drink, receiptHandle: string, price = PRICES[drink]): Promise<boolean> {
+    try {
+      await this.aws.dynamo.send(
+        new UpdateItemCommand({
+          TableName: NAMES.tabsTable,
+          Key: { patronId: { S: patronId } },
+          UpdateExpression: "ADD owed :price, drinks :one SET lastReceipt = :rh",
+          ConditionExpression: "lastReceipt <> :rh AND #st = :open",
+          ExpressionAttributeNames: { "#st": "status" },
+          ExpressionAttributeValues: {
+            ":price": { N: price.toFixed(2) },
+            ":one": { N: "1" },
+            ":rh": { S: receiptHandle },
+            ":open": { S: "OPEN" },
+          },
+        }),
+      );
+      return true;
+    } catch (e) {
+      if (e instanceof ConditionalCheckFailedException) return false;
+      throw e;
+    }
+  }
+
+  /**
+   * PRD 6.2 Settle: OPEN to SETTLED, conditional. Behaviour 6 again: the second
+   * click fails and the bartender shrugs. Returns the amount, or null if not OPEN.
+   */
+  async settleTab(patronId: string): Promise<number | null> {
+    try {
+      const r = await this.aws.dynamo.send(
+        new UpdateItemCommand({
+          TableName: NAMES.tabsTable,
+          Key: { patronId: { S: patronId } },
+          UpdateExpression: "SET #st = :settled",
+          ConditionExpression: "#st = :open",
+          ExpressionAttributeNames: { "#st": "status" },
+          ExpressionAttributeValues: { ":settled": { S: "SETTLED" }, ":open": { S: "OPEN" } },
+          ReturnValues: "ALL_NEW",
+        }),
+      );
+      return Number.parseFloat(r.Attributes?.owed?.N ?? "0");
+    } catch (e) {
+      if (e instanceof ConditionalCheckFailedException) return null;
+      throw e;
+    }
+  }
+
+  async markWalkout(patronId: string): Promise<void> {
+    await this.aws.dynamo.send(
+      new UpdateItemCommand({
+        TableName: NAMES.tabsTable,
+        Key: { patronId: { S: patronId } },
+        UpdateExpression: "SET #st = :w",
+        ConditionExpression: "#st = :open",
+        ExpressionAttributeNames: { "#st": "status" },
+        ExpressionAttributeValues: { ":w": { S: "WALKED_OUT" }, ":open": { S: "OPEN" } },
+      }),
+    ).catch((e: unknown) => {
+      if (!(e instanceof ConditionalCheckFailedException)) throw e;
+    });
+  }
+
+  // S3 ----------------------------------------------------------------------
+
+  /** PRD 6.7: one receipt per served drink. Behaviour 8: versioning keeps earlier writes. */
+  async writeReceipt(patronId: string, orderNo: number, drink: Drink, price: number, bartenderBac: number, note = ""): Promise<string> {
+    const key = `receipts/${patronId}/${String(orderNo).padStart(3, "0")}.txt`;
+    const servedAt = new Date().toISOString();
+    await this.aws.s3.send(
+      new PutObjectCommand({
+        Bucket: NAMES.receiptsBucket,
+        Key: key,
+        Body: `${patronId}\n${drink}\n£${price.toFixed(2)}\n${servedAt}\nbartender BAC ${bartenderBac}${note ? `\n${note}` : ""}\n`,
+        ContentType: "text/plain",
+        Metadata: { drink, price: price.toFixed(2), servedat: servedAt, bartenderbac: String(bartenderBac) },
+      }),
+    );
+    return key;
+  }
+
+  async listReceipts(limit = 8): Promise<readonly { key: string; lastModified: Date }[]> {
+    const r = await this.aws.s3.send(new ListObjectsV2Command({ Bucket: NAMES.receiptsBucket, Prefix: "receipts/" }));
+    return (r.Contents ?? [])
+      .flatMap((o) => (o.Key && o.LastModified ? [{ key: o.Key, lastModified: o.LastModified }] : []))
+      .sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime())
+      .slice(0, limit);
+  }
+
+  /** Behaviour 8: the browser fetches this URL directly; the emulator serves it. */
+  async presignReceipt(key: string): Promise<string> {
+    return getSignedUrl(this.aws.s3, new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }), { expiresIn: 300 });
+  }
+
+  // EventBridge -------------------------------------------------------------
+
+  /** PRD 6.6: one event per seated patron. Behaviour 7. */
+  async announceHappyHour(patronIds: readonly string[], drink: Drink = "beer"): Promise<number> {
+    if (patronIds.length === 0) return 0;
+    const r = await this.aws.events.send(
+      new PutEventsCommand({
+        Entries: patronIds.map((patronId) => ({
+          EventBusName: NAMES.bus,
+          Source: "chaos-pub",
+          DetailType: "HappyHour",
+          Detail: JSON.stringify({ patronId, drink }),
+        })),
+      }),
+    );
+    return r.FailedEntryCount ?? 0;
+  }
+
+  // CloudWatch --------------------------------------------------------------
+
+  /** PRD 6.8: batched every 5 seconds by the game loop. Behaviour 9. */
+  async putMetrics(values: Readonly<Record<string, number>>): Promise<void> {
+    const data = Object.entries(values).map(([MetricName, Value]) => ({ MetricName, Value, Unit: "Count" as const }));
+    if (data.length === 0) return;
+    await this.aws.cloudwatch.send(new PutMetricDataCommand({ Namespace: NAMES.metricsNamespace, MetricData: data }));
+  }
+}

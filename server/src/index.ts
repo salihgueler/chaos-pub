@@ -5,40 +5,26 @@
  */
 import { createServer } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
-import {
-  PROTOCOL_VERSION,
-  isClientMessage,
-  type ServerMessage,
-  type Snapshot,
-} from "@chaos-pub/shared";
+import { PROTOCOL_VERSION, isClientMessage, type ServerMessage } from "@chaos-pub/shared";
 import { createClients, emulatorBuild, installHint, resolveEmulator, EmulatorNotRunningError } from "./emulator.js";
 import { bootstrap, type Resources } from "./bootstrap.js";
+import { PubAws } from "./pubAws.js";
+import { Game } from "./game.js";
 
 const PORT = Number.parseInt(process.env.PUB_SERVER_PORT ?? "8787", 10);
 const SNAPSHOT_HZ = 10;
-const NIGHT_SECONDS = 240; // D4, D11: 4 real minutes for 18:00 to 02:00
-const PUB_MINUTES = 480;
+const METRICS_EVERY_MS = 5000;
 
 function log(line: string): void {
   process.stdout.write(`[server] ${line}\n`);
 }
 
-function emptySnapshot(tick: number, startedAt: number, seed: number): Snapshot {
-  const elapsed = Math.min((Date.now() - startedAt) / 1000, NIGHT_SECONDS);
-  return {
-    type: "snapshot",
-    tick,
-    clockMinutes: Math.floor((elapsed / NIGHT_SECONDS) * PUB_MINUTES),
-    nightSeed: seed,
-    till: 0,
-    bartender: { bac: 0, band: "sober", holding: null, slumped: false },
-    patrons: [],
-    ticket: null,
-    queueDepth: 0,
-    queueInFlight: 0,
-    happyHour: false,
-    metrics: { drinksServed: 0, redeliveries: 0, spills: 0, walkouts: 0, tabsSettled: 0 },
-  };
+function seedFromArgs(): number {
+  const i = process.argv.indexOf("--seed");
+  const fromArg = i >= 0 ? process.argv[i + 1] : undefined;
+  const raw = fromArg ?? process.env.PUB_SEED ?? String(Date.now() % 100_000);
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) ? n : 42;
 }
 
 function send(ws: WebSocket, message: ServerMessage): void {
@@ -72,20 +58,29 @@ async function main(): Promise<void> {
     return;
   }
 
-  const seed = Number.parseInt(process.env.PUB_SEED ?? String(Date.now() % 100_000), 10);
-  const startedAt = Date.now();
+  const seed = seedFromArgs();
+  const pub = new PubAws(aws, resources.ordersQueueUrl, resources.announcementsQueueUrl, resources.walkoutsQueueUrl);
+  // A previous night may have left orders on the queue (state survives while the
+  // emulator runs). PurgeQueue is NotImplemented on this build, so drain by hand.
+  const drained = await pub.drainOrders();
+  if (drained > 0) log(`drained ${drained} stale orders from the last night (PurgeQueue is not implemented, so receive-and-delete)`);
+  const http = createServer();
+  const wss = new WebSocketServer({ server: http, path: "/ws" });
+  const broadcast = (message: ServerMessage): void => {
+    for (const client of wss.clients) send(client, message);
+  };
+  const game = new Game(pub, { seed, emit: broadcast });
   let tick = 0;
 
-  const http = createServer((req, res) => {
+  http.on("request", (req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, emulator: build, tick, resources: resources.list.length }));
+      res.end(JSON.stringify({ ok: true, emulator: build, tick, seed, resources: resources.list.length }));
       return;
     }
     res.writeHead(404);
     res.end();
   });
-  const wss = new WebSocketServer({ server: http, path: "/ws" });
 
   wss.on("connection", (ws) => {
     send(ws, {
@@ -106,23 +101,56 @@ async function main(): Promise<void> {
         send(ws, { type: "error", message: "unknown message type" });
         return;
       }
-      if (parsed.type === "echo") {
-        send(ws, { type: "echo", payload: parsed.payload, receivedAt: Date.now() });
-        return;
+      const fail = (e: unknown): void => {
+        const msg = e instanceof Error ? e.message : String(e);
+        log(`action ${parsed.type} failed: ${msg}`);
+        send(ws, { type: "error", message: `${parsed.type}: ${msg}` });
+      };
+      switch (parsed.type) {
+        case "echo":
+          send(ws, { type: "echo", payload: parsed.payload, receivedAt: Date.now() });
+          return;
+        case "takeOrder":
+          void game.takeOrder().catch(fail);
+          return;
+        case "serve":
+          void game.serve().catch(fail);
+          return;
+        case "settle":
+          void game.settle(parsed.patronId).catch(fail);
+          return;
+        case "drinkWater":
+          void game.drinkWater().catch(fail);
+          return;
+        case "answerOffer":
+        case "happyHour":
+          send(ws, { type: "error", message: `${parsed.type} arrives in a later milestone` });
+          return;
       }
-      // Player actions arrive in milestone 2; acknowledge the shape for now.
-      send(ws, { type: "error", message: `${parsed.type} is not wired yet (milestone 2)` });
     });
   });
 
+  let ticking = false;
   const interval = setInterval(() => {
-    tick += 1;
-    const snapshot = emptySnapshot(tick, startedAt, seed);
-    for (const client of wss.clients) send(client, snapshot);
+    if (ticking) return; // a slow AWS call: skip this tick rather than overlap
+    ticking = true;
+    game
+      .tick()
+      .catch((e: unknown) => log(`tick failed: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => {
+        ticking = false;
+        tick += 1;
+        broadcast(game.snapshot());
+      });
   }, 1000 / SNAPSHOT_HZ);
+
+  const metricsInterval = setInterval(() => {
+    void pub.putMetrics({ ...game.metrics, BartenderBAC: game.snapshot().bartender.bac }).catch((e: unknown) => log(`metrics: ${e instanceof Error ? e.message : String(e)}`));
+  }, METRICS_EVERY_MS);
 
   const shutdown = (): void => {
     clearInterval(interval);
+    clearInterval(metricsInterval);
     wss.close();
     http.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1000).unref();

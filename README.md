@@ -28,7 +28,7 @@ Other commands:
 | Command | What it does |
 |---|---|
 | `npm run bootstrap` | create the resources and exit |
-| `npm run night -- --seed 42` | a reproducible night (milestone 2) |
+| `npm run night -- --seed 42` | a reproducible night: same patrons, same arrivals, same orders |
 | `npm test` | unit tests plus integration tests that start their own emulator on a free port |
 | `npm run typecheck` | strict TypeScript across all three packages |
 
@@ -47,13 +47,24 @@ The browser never talks to AWS. The back office reads the emulator's `config`, `
 ## Milestones
 
 1. Skeleton: repo, bootstrap, WebSocket echo, empty bar with lamp and counter. **Done.**
-2. Core loop: patrons order, you take and serve, tabs and receipts, settle and leave.
+2. Core loop: patrons order, you take and serve, tabs and receipts, settle and leave. **Done.**
 3. Chaos: BAC bands, wrong drink, drops, double-charge protection, slump, DLQ walkouts.
 4. Happy hour, polaroid wall, inspector and metrics, closing screen, fidelity report.
 5. Polish: fun beats, sound, reduced motion, impeccable clean, booth mode.
 
-![Milestone 1: the empty bar](docs/milestone-1-empty-bar.png)
+![Milestone 2: Bea settles up](docs/milestone-2-core-loop.png)
 
-## What the emulator cannot do here
+## Playing
 
-On build `1.0.54` the game avoids `PurgeQueue` (not implemented; closing time drains the queue), SNS (fan-out to SQS does not deliver), Lambda (no code runs), Kinesis, DynamoDB TTL and S3 Range reads. Everything else it uses was probed first; see the AWS Emulator skill's `probe.py`.
+Space takes the next order (a ticket lands on the bar with a ring that drains over the 8-second visibility timeout). Enter, or clicking the patron, pours and serves it: the tab is charged with an idempotency condition, a receipt is written to S3, the message is deleted. Click a patron holding a gold bill to settle. W drinks water. Five stools, 12 to 14 patrons a night, 4 real minutes.
+
+## What the emulator cannot do here (build 1.0.54)
+
+Found by this project's tests and recorded in `PRD.md` section 8:
+
+- EventBridge delivers to **standard** SQS queues only. A FIFO target delivers nothing; input transformers are not applied. Happy hour therefore goes to a standard queue and the back office fans out per patron.
+- The SQS **redrive policy is stored but never applied**: the receive count climbs past `maxReceiveCount` and nothing reaches the DLQ. The game walks the patron out itself at receive 4.
+- `ChangeMessageVisibility` and `PurgeQueue` are `NotImplemented`. A refused drink waits out the timeout; startup drains stale orders by receive-and-delete.
+- Content-based deduplication **works**, which is why every order body carries a per-night nonce.
+
+Avoided by design: SNS (fan-out does not deliver), Lambda (no code runs), Kinesis, DynamoDB TTL, S3 Range reads. Everything else the game calls was probed first with the AWS Emulator skill's `probe.py`.

@@ -70,10 +70,10 @@ describe("bootstrap", () => {
     expect(v.Status).toBe("Enabled");
   });
 
-  it("happy hour rule targets the FIFO queue and the announcements fallback", async () => {
+  it("happy hour rule targets the announcements queue (the only target EventBridge delivers to on 1.0.54)", async () => {
     const t = await aws.events.send(new ListTargetsByRuleCommand({ Rule: NAMES.happyHourRule, EventBusName: NAMES.bus }));
     const ids = (t.Targets ?? []).map((x) => x.Id).sort();
-    expect(ids).toEqual(["announcements", "orders-fifo"]);
+    expect(ids).toEqual(["announcements"]);
   });
 
   it("walkouts alarm exists on the ChaosPub namespace", async () => {

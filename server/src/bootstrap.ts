@@ -171,25 +171,16 @@ export async function bootstrap(aws: AwsClients, log: Log = () => {}): Promise<R
       EventPattern: JSON.stringify({ source: ["chaos-pub"], "detail-type": ["HappyHour"] }),
     }),
   );
-  // D6: try the input transformer onto the FIFO queue first; the announcements
-  // queue is the fallback target the back office fans out from. Both are wired
-  // here; milestone 4 decides which one delivers on this build.
+  // D6, settled by probe on 1.0.54: EventBridge delivers to a STANDARD queue only.
+  // A FIFO target (with or without SqsParameters) and an input transformer both
+  // deliver nothing. So the rule's sole target is the announcements queue and the
+  // back office fans each event out to the FIFO queue per patron. Fidelity report
+  // item 7 records this.
   await aws.events.send(
     new PutTargetsCommand({
       Rule: NAMES.happyHourRule,
       EventBusName: NAMES.bus,
-      Targets: [
-        {
-          Id: "orders-fifo",
-          Arn: orders.arn,
-          SqsParameters: { MessageGroupId: "happy-hour" },
-          InputTransformer: {
-            InputPathsMap: { patronId: "$.detail.patronId", drink: "$.detail.drink" },
-            InputTemplate: '{"kind":"happyHour","patronId":<patronId>,"drink":<drink>}',
-          },
-        },
-        { Id: "announcements", Arn: announcements.arn },
-      ],
+      Targets: [{ Id: "announcements", Arn: announcements.arn }],
     }),
   );
   add("events.rule", NAMES.happyHourRule, rule.RuleArn ?? "", true);

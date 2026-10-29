@@ -1,6 +1,6 @@
 # Chaos Pub: PRD
 
-Version 0.3, 2026-10-28. Owner: Salih. Status: final for v1; all three grill-me rounds folded in. Decisions log in section 12.
+Version 0.4, 2026-10-29. Owner: Salih. Status: v1 design final; milestones 1 and 2 built. Four emulator findings from milestone 2 folded into sections 5, 8 and 12 (D27 to D30).
 
 ## 1. What this is
 
@@ -92,7 +92,7 @@ Configuration: `EMULATOR_PORT` (default 9297), `EMULATOR_HOME` (default `~/.aws/
 | DynamoDB table | `chaos-pub-tabs` | one item per patron: name, seat, drinks served, amount owed, status | key `patronId` (S), on-demand, no index (Query on an index is not implemented on this build) |
 | S3 bucket | `chaos-pub-receipts` | one object per served drink under `receipts/<patronId>/<n>.txt`, metadata `drink`, `price`, `servedAt`, `bartenderBac` | versioning enabled |
 | EventBridge bus | `chaos-pub` | happy hour and last call events | default settings |
-| EventBridge rule | `chaos-pub-happy-hour` | pattern `{"source":["chaos-pub"],"detail-type":["HappyHour"]}` | target: the orders queue with `MessageGroupId` set from `detail.patronId` through an input transformer; fallback target `chaos-pub-announcements` (standard queue) fanned out by the back office (D6) |
+| EventBridge rule | `chaos-pub-happy-hour` | pattern `{"source":["chaos-pub"],"detail-type":["HappyHour"]}` | sole target: `chaos-pub-announcements` (standard queue); the back office fans each event out to the FIFO queue in the patron's group. On 1.0.54 a FIFO target delivers nothing and input transformers are not applied (D27), so the PRD 0.3 transformer path is gone |
 | CloudWatch metrics | namespace `ChaosPub` | `DrinksServed`, `Redeliveries`, `Spills`, `Walkouts`, `BartenderBAC`, `TabsSettled` | `PutMetricData` every 5 seconds and on each event |
 | CloudWatch alarm | `chaos-pub-too-many-walkouts` | `Walkouts` sum over 60 s above 3 | state shown in the HUD as the health inspector's mood |
 
@@ -217,20 +217,20 @@ The game keeps a list of expectations and ticks or crosses them during play, sho
 1. FIFO order preserved within a `MessageGroupId`.
 2. Groups interleave: a stuck patron never blocks another patron's order. (Unverified on 1.0.54 before this project.)
 3. A received, undeleted message reappears after `VisibilityTimeout`, and the rest of its group waits until then. (Group blocking unverified.)
-4. Content-based deduplication drops an identical order sent twice within the window. (Unverified.)
-5. The fourth receive of the same message goes to the DLQ at `maxReceiveCount=3`.
+4. Content-based deduplication drops an identical order sent twice within the window. **Verified on 1.0.54: works** (same `MessageId` returned, one message queued). Consequence: order bodies carry a per-night nonce, or a restarted night with the same seed loses its first round to the previous night's identical bodies (D29).
+5. The fourth receive of the same message goes to the DLQ at `maxReceiveCount=3`. **On 1.0.54 the redrive policy is stored but never applied**: the receive count climbs past 3 (standard and FIFO alike) and nothing moves. The game performs its own dead-letter step at receive 4 (D28) so the walkout still happens and the walkouts queue still counts them. Also found: `ChangeMessageVisibility` is `NotImplemented`, so a refused drink waits out the full timeout (D30).
 6. `UpdateItem` with a failing condition returns `ConditionalCheckFailedException` and changes nothing.
-7. EventBridge rule delivers `PutEvents` to the FIFO target.
+7. EventBridge rule delivers `PutEvents` to an SQS target. **Verified on 1.0.54: delivers to a standard queue (default and custom bus); a FIFO target delivers nothing, with or without `SqsParameters`; an input transformer delivers nothing.** The fan-out from the announcements queue is therefore the real path, not a fallback (D27).
 8. S3 versioning keeps the previous receipt after an overwrite; presigned GET resolves.
 9. CloudWatch `GetMetricStatistics` returns what `PutMetricData` sent; the alarm transitions to `ALARM` above the threshold. (Alarm evaluation unverified.)
 10. `PurgeQueue` returns `NotImplemented` (expected on this build; the game treats it as known).
 
-Items 2, 3, 4 and 9 are the new knowledge this project produces for the emulator team.
+Items 2, 3 and 9 remain unverified. New knowledge for the emulator team so far (all from milestone 2's tests, each reproducible with `npm test`): dedup works (4); redrive is stored but not applied (5); EventBridge reaches standard queues only and ignores input transformers (7); `ChangeMessageVisibility` is `NotImplemented`.
 
 ## 9. Milestones
 
-1. Skeleton (day 1): repo, workspaces, bootstrap creates all resources against a running emulator, WebSocket echo, empty bar scene with lamp and counter.
-2. Core loop (day 2): patrons arrive and order, take and serve work end to end, tabs update, receipts land, settle and leave. Integration tests 1, 5, 6, 7, 8.
+1. Skeleton (day 1): repo, workspaces, bootstrap creates all resources against a running emulator, WebSocket echo, empty bar scene with lamp and counter. **Done 2026-10-29.**
+2. Core loop (day 2): patrons arrive and order, take and serve work end to end, tabs update, receipts land, settle and leave. Integration tests 1, 4, 5, 6, 7, 8. **Done 2026-10-29**; 4 added early because dedup surfaced on the first restart.
 3. Chaos (day 3): BAC, bands, wrong drink, drop, double-charge protection, wasted slump, DLQ walkouts, water. Integration tests 2, 3, 4.
 4. Happy hour, polaroid wall, inspector and metrics, closing screen, fidelity report (day 4).
 5. Polish (day 5): scripted fun beats, sounds, reduced motion, impeccable clean, README, booth mode (auto-restart a new night after the closing screen).
@@ -279,3 +279,7 @@ Round 3, 2026-10-28:
 - D24 README first run: `aws-emulator`, `npm install`, `npm run dev`; clear exit if the emulator is down; `npm run night -- --seed 42`; `npm test`.
 - D25 Fourteen fixed patron names, favourites weighted beer 50, wine 25, cola 20, water 5, 30 percent deviation, patience 12 to 20 s.
 - D26 Booth mode as `?booth=1`, autopilot bartender, new night 15 s after closing; milestone 5.
+- D27 (milestone 2, replaces the open half of D6) EventBridge on 1.0.54 delivers to standard queues only; FIFO targets and input transformers deliver nothing. The happy-hour rule's sole target is the announcements queue and the back office fans out per patron. The HUD still names the path that ran.
+- D28 (milestone 2) The redrive policy is stored but not applied on 1.0.54, so the game walks a patron out itself when their order comes back a fourth time, moves the message to the walkouts queue by hand and marks the tab `WALKED_OUT`. Fidelity test 5 asserts the current behaviour and flips when the emulator starts applying redrive.
+- D29 (milestone 2) Content-based deduplication works, so every order body carries a per-night nonce (`night`). Two identical shouts from one patron in one night still dedup, as the design wants.
+- D30 (milestone 2) `ChangeMessageVisibility` is `NotImplemented`, so a refused wrong drink (milestone 3) waits out the 8-second timeout rather than being returned early; the ring simply runs down. Startup drains stale orders by receive-and-delete because `PurgeQueue` is also not implemented.

@@ -1,17 +1,34 @@
 import { Canvas } from "@react-three/fiber";
+import type { ClientMessage, PatronState } from "@chaos-pub/shared";
 import { Room } from "./Room";
 import { Bar } from "./Bar";
 import { Pendant } from "./Pendant";
 import { Stools } from "./Stools";
+import { Patron } from "./Patron";
+import { Bartender } from "./Bartender";
+import { Ticket } from "./Ticket";
 import { ROOM } from "./theme";
+import { usePub } from "../store";
 
 const DEBUG_TOPDOWN = new URLSearchParams(window.location.search).has("topdown");
+
+interface Props {
+  readonly send: (message: ClientMessage) => void;
+}
 
 /**
  * Fixed camera (D8, D23): behind and above the bartender's shoulder inside the
  * horseshoe, looking out over the bar at the stools. No orbit, no zoom.
  */
-export function PubScene(): React.JSX.Element {
+export function PubScene({ send }: Props): React.JSX.Element {
+  const snapshot = usePub((s) => s.snapshot);
+
+  // Clicking a patron: serve them if the ticket is theirs, settle if they hold a bill (PRD 6.4).
+  const onPatronClick = (p: PatronState): void => {
+    if (p.wantsToPay) send({ type: "settle", patronId: p.id });
+    else send({ type: "serve", patronId: p.id });
+  };
+
   return (
     <Canvas
       shadows
@@ -29,6 +46,9 @@ export function PubScene(): React.JSX.Element {
       <Bar />
       <Stools />
       <Pendant />
+      {snapshot && <Bartender state={snapshot.bartender} />}
+      {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} />)}
+      {snapshot?.ticket && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} />}
     </Canvas>
   );
 }

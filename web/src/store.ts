@@ -1,7 +1,11 @@
 import { create } from "zustand";
-import type { HelloEvent, ServerMessage, Snapshot } from "@chaos-pub/shared";
+import type { GameEvent, HelloEvent, ServerMessage, Snapshot } from "@chaos-pub/shared";
 
 export type Connection = "connecting" | "open" | "closed";
+
+export interface Toast extends GameEvent {
+  readonly id: number;
+}
 
 interface PubStore {
   readonly connection: Connection;
@@ -9,10 +13,15 @@ interface PubStore {
   readonly snapshot: Snapshot | null;
   readonly lastEcho: { readonly payload: unknown; readonly roundTripMs: number } | null;
   readonly lastError: string | null;
+  readonly toasts: readonly Toast[];
   readonly reducedMotion: boolean;
   apply(message: ServerMessage, sentAt?: number): void;
   setConnection(state: Connection): void;
+  dismissToast(id: number): void;
 }
+
+let toastSeq = 0;
+const TOAST_LIMIT = 4;
 
 export const usePub = create<PubStore>((set) => ({
   connection: "connecting",
@@ -20,8 +29,10 @@ export const usePub = create<PubStore>((set) => ({
   snapshot: null,
   lastEcho: null,
   lastError: null,
+  toasts: [],
   reducedMotion: typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   setConnection: (connection) => set({ connection }),
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   apply: (message, sentAt) => {
     switch (message.type) {
       case "snapshot":
@@ -36,6 +47,12 @@ export const usePub = create<PubStore>((set) => ({
       case "error":
         set({ lastError: message.message });
         return;
+      case "event": {
+        toastSeq += 1;
+        const toast: Toast = { ...message, id: toastSeq };
+        set((s) => ({ toasts: [...s.toasts, toast].slice(-TOAST_LIMIT) }));
+        return;
+      }
     }
   },
 }));

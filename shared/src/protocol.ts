@@ -39,8 +39,10 @@ export interface PatronState {
   readonly hat: Hat;
   readonly mood: PatronMood;
   readonly wantsToPay: boolean;
-  /** Current speech bubble, if any. */
-  readonly bubble: { readonly drink: Drink; readonly orderNo: number } | null;
+  readonly drinks: number; // served so far
+  readonly owed: number; // pounds, from the tab item
+  /** Current speech bubble, if any; `red` once patience has run out. */
+  readonly bubble: { readonly drink: Drink; readonly orderNo: number; readonly red: boolean } | null;
 }
 
 export interface TicketState {
@@ -52,11 +54,18 @@ export interface TicketState {
   readonly visibilityElapsed: number;
 }
 
+export type BartenderAction = "idle" | "pouring" | "serving" | "drinking";
+
 export interface BartenderState {
   readonly bac: number; // 0..100
   readonly band: BacBand;
   readonly holding: Drink | null;
   readonly slumped: boolean;
+  readonly action: BartenderAction;
+  /** Seat the bartender is walking to or serving; null when at the taps. */
+  readonly targetSeat: number | null;
+  /** Fraction 0..1 of the current action already done; drives the walk and pour animation. */
+  readonly actionProgress: number;
 }
 
 export interface Snapshot {
@@ -72,6 +81,7 @@ export interface Snapshot {
   readonly queueDepth: number;
   readonly queueInFlight: number;
   readonly happyHour: boolean;
+  readonly nightOver: boolean;
   readonly metrics: {
     readonly drinksServed: number;
     readonly redeliveries: number;
@@ -99,7 +109,30 @@ export interface ErrorEvent {
   readonly message: string;
 }
 
-export type ServerMessage = Snapshot | HelloEvent | EchoEvent | ErrorEvent;
+export type GameEventKind =
+  | "orderTaken"
+  | "redelivered"
+  | "nothingWaiting"
+  | "handsFull"
+  | "served"
+  | "tabProtected"
+  | "ticketExpired"
+  | "settled"
+  | "alreadySettled"
+  | "walkout"
+  | "arrived"
+  | "info";
+
+/** A discrete thing that happened, for toasts and sounds; state itself travels in snapshots. */
+export interface GameEvent {
+  readonly type: "event";
+  readonly kind: GameEventKind;
+  readonly text: string;
+  readonly patronId?: string;
+  readonly at: number;
+}
+
+export type ServerMessage = Snapshot | HelloEvent | EchoEvent | ErrorEvent | GameEvent;
 
 export type ClientMessage =
   | { readonly type: "echo"; readonly payload: unknown }

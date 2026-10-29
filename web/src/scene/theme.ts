@@ -32,7 +32,7 @@ export const ROOM = {
   returnLength: 1.3,
   stoolCount: 5,
   stoolRadius: 2.45, // just outside the bar front
-  stoolSpread: [0.18, 0.82] as const, // fraction of the half circle the stools occupy
+  stoolSpread: [0.2, 0.8] as const, // fraction of the half circle the stools occupy
   pendant: { bulbHeight: 2.3, z: -0.5 },
-  camera: { position: [0, 2.35, 2.1] as const, lookAt: [0, 0.95, -2.3] as const, fov: 50 },
+  camera: { position: [0.3, 2.3, 2.4] as const, lookAt: [0, 1.0, -2.3] as const, fov: 56 },
 } as const;

@@ -5,7 +5,7 @@ import { usePub } from "./store";
 function isServerMessage(value: unknown): value is ServerMessage {
   if (typeof value !== "object" || value === null || !("type" in value)) return false;
   const t = (value as { type: unknown }).type;
-  return t === "snapshot" || t === "hello" || t === "echo" || t === "error";
+  return t === "snapshot" || t === "hello" || t === "echo" || t === "error" || t === "event";
 }
 
 /** One WebSocket to the back office for the life of the page, with reconnect. */

@@ -1,0 +1,181 @@
+/**
+ * Fidelity behaviours 1, 5, 6, 7, 8 from PRD section 8, asserted directly through
+ * PubAws against a private emulator. Each test names the behaviour it covers so
+ * the closing-screen report (milestone 4) can cite the same numbers.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ReceiveMessageCommand, DeleteMessageCommand, GetQueueAttributesCommand } from "@aws-sdk/client-sqs";
+import { DeleteRuleCommand, PutEventsCommand, PutRuleCommand, PutTargetsCommand, RemoveTargetsCommand } from "@aws-sdk/client-eventbridge";
+import { GetObjectCommand, ListObjectVersionsCommand } from "@aws-sdk/client-s3";
+import { startEmulator, type RunningEmulator } from "./emulator-harness.js";
+import { createClients, resolveEmulator, type AwsClients } from "../src/emulator.js";
+import { bootstrap, MAX_RECEIVE_COUNT, NAMES, VISIBILITY_TIMEOUT_SECONDS, type Resources } from "../src/bootstrap.js";
+import { PubAws } from "../src/pubAws.js";
+
+let emulator: RunningEmulator;
+let aws: AwsClients;
+let resources: Resources;
+let pub: PubAws;
+
+beforeAll(async () => {
+  emulator = await startEmulator();
+  aws = createClients(resolveEmulator({ EMULATOR_PORT: String(emulator.port), EMULATOR_HOME: emulator.home }));
+  resources = await bootstrap(aws);
+  pub = new PubAws(aws, resources.ordersQueueUrl, resources.announcementsQueueUrl, resources.walkoutsQueueUrl);
+}, 30_000);
+
+afterAll(async () => {
+  await emulator.stop();
+});
+
+async function drainVisible(): Promise<void> {
+  for (;;) {
+    const o = await pub.takeOrder(0);
+    if (!o) return;
+    await pub.completeOrder(o.receiptHandle);
+  }
+}
+
+describe("behaviour 1: FIFO order within a message group", () => {
+  it("three orders from one patron come back in the order sent", async () => {
+    await drainVisible();
+    for (let n = 1; n <= 3; n++) await pub.sendOrder({ patronId: "fifo-maggie", drink: "beer", orderNo: n, night: 1 });
+    const got: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const o = await pub.takeOrder(1);
+      expect(o).not.toBeNull();
+      if (!o) return;
+      got.push(o.orderNo);
+      await pub.completeOrder(o.receiptHandle); // a group only releases its next message once this one is deleted
+    }
+    expect(got).toEqual([1, 2, 3]);
+  });
+});
+
+describe("behaviour 4: content-based deduplication drops an identical order sent twice", () => {
+  it("the second identical body returns the same MessageId and only one message is queued", async () => {
+    await drainVisible();
+    const body = { patronId: "dedup-tariq", drink: "cola" as const, orderNo: 1, night: 4 };
+    const first = await pub.sendOrder(body);
+    const second = await pub.sendOrder(body);
+    expect(second).toBe(first);
+    const different = await pub.sendOrder({ ...body, orderNo: 2 });
+    expect(different).not.toBe(first);
+    let received = 0;
+    for (;;) {
+      const o = await pub.takeOrder(0);
+      if (!o) break;
+      received += 1;
+      await pub.completeOrder(o.receiptHandle);
+    }
+    expect(received).toBe(2);
+  });
+});
+
+describe("behaviour 5: the fourth receive goes to the DLQ at maxReceiveCount=3", () => {
+  it("records the result on this build: the redrive policy is stored but never applied", async () => {
+    await drainVisible();
+    // ChangeMessageVisibility is NotImplemented on 1.0.54 (new finding), so this test
+    // waits out the real visibility timeout between receives.
+    expect(await pub.returnOrder("any-handle").catch(() => false)).toBe(false);
+    await pub.sendOrder({ patronId: "dlq-des", drink: "wine", orderNo: 1, night: 1 });
+    const seen: number[] = [];
+    for (let attempt = 0; attempt < MAX_RECEIVE_COUNT + 1; attempt++) {
+      const o = await pub.takeOrder(2);
+      if (!o) break;
+      seen.push(o.receiveCount);
+      await new Promise((r) => setTimeout(r, (VISIBILITY_TIMEOUT_SECONDS + 0.5) * 1000));
+    }
+    const dlq = await aws.sqs.send(new ReceiveMessageCommand({ QueueUrl: resources.walkoutsQueueUrl, MaxNumberOfMessages: 1, WaitTimeSeconds: 1 }));
+    const inDlq = (dlq.Messages ?? []).some((m) => m.Body?.includes("dlq-des"));
+    const redriveApplied = seen.length === MAX_RECEIVE_COUNT && inDlq;
+    process.stdout.write(`[fidelity 5] receive counts ${JSON.stringify(seen)}, in DLQ: ${inDlq}; redrive ${redriveApplied ? "APPLIED (matches AWS)" : "NOT applied on this build"}\n`);
+    // On 1.0.54 the receive count keeps climbing and nothing moves to the DLQ. The
+    // game therefore walks a patron out itself at receive 4 (game.ts). When the
+    // emulator starts applying redrive, this assertion flips and D-walkout can revert.
+    expect(seen).toEqual([1, 2, 3, 4]);
+    expect(inDlq).toBe(false);
+    // The receive count itself is faithful: it increments per receive.
+    for (const m of dlq.Messages ?? []) if (m.ReceiptHandle) await aws.sqs.send(new DeleteMessageCommand({ QueueUrl: resources.walkoutsQueueUrl, ReceiptHandle: m.ReceiptHandle }));
+    await drainVisible();
+  }, 60_000);
+});
+
+describe("behaviour 6: conditional UpdateItem fails and changes nothing", () => {
+  it("charging the same receipt handle twice bills once", async () => {
+    await pub.openTab("cond-priya", "Priya", 2);
+    expect(await pub.chargeTab("cond-priya", "beer", "rh-1")).toBe(true);
+    expect(await pub.chargeTab("cond-priya", "beer", "rh-1")).toBe(false);
+    const tab = await pub.readTab("cond-priya");
+    expect(tab?.owed).toBe(5.5);
+    expect(tab?.drinks).toBe(1);
+    expect(await pub.chargeTab("cond-priya", "wine", "rh-2")).toBe(true);
+    expect((await pub.readTab("cond-priya"))?.owed).toBe(12.5);
+  });
+
+  it("settling twice: the second attempt fails on status=OPEN and the amount is unchanged", async () => {
+    await pub.openTab("settle-len", "Len", 3);
+    await pub.chargeTab("settle-len", "cola", "rh-a");
+    expect(await pub.settleTab("settle-len")).toBe(3.0);
+    expect(await pub.settleTab("settle-len")).toBeNull();
+    const tab = await pub.readTab("settle-len");
+    expect(tab?.status).toBe("SETTLED");
+    expect(tab?.owed).toBe(3.0);
+    // A charge after settlement is refused too (status condition).
+    expect(await pub.chargeTab("settle-len", "beer", "rh-b")).toBe(false);
+  });
+});
+
+describe("behaviour 7: EventBridge delivers PutEvents to an SQS target", () => {
+  it("the rule delivers to the standard announcements queue and the back office fans out to the FIFO queue per patron", async () => {
+    await drainVisible();
+    const failed = await pub.announceHappyHour(["hh-ade", "hh-bea"], "beer");
+    expect(failed).toBe(0);
+    await new Promise((r) => setTimeout(r, 500));
+    // The envelopes landed on the standard queue; fan-out puts one FIFO order per patron.
+    const fanned = await pub.fanOutAnnouncements(() => "beer");
+    expect(fanned).toBe(2);
+    const groups: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const o = await pub.takeOrder(1);
+      expect(o).not.toBeNull();
+      if (!o) return;
+      groups.push(o.patronId);
+      expect(o.orderNo).toBe(0); // the free round
+      await pub.completeOrder(o.receiptHandle);
+    }
+    expect(groups.sort()).toEqual(["hh-ade", "hh-bea"]);
+  }, 15_000);
+
+  it("records the negative results: a FIFO target and an input transformer deliver nothing on this build", async () => {
+    // Direct FIFO target, no transformer.
+    const ruleName = "chaos-pub-probe-fifo-target";
+    await aws.events.send(new PutRuleCommand({ Name: ruleName, EventBusName: NAMES.bus, State: "ENABLED", EventPattern: JSON.stringify({ source: ["chaos-pub-probe"] }) }));
+    const ordersArn = (await aws.sqs.send(new GetQueueAttributesCommand({ QueueUrl: resources.ordersQueueUrl, AttributeNames: ["QueueArn"] }))).Attributes?.QueueArn ?? "";
+    await aws.events.send(new PutTargetsCommand({ Rule: ruleName, EventBusName: NAMES.bus, Targets: [{ Id: "fifo", Arn: ordersArn, SqsParameters: { MessageGroupId: "probe" } }] }));
+    await drainVisible();
+    await aws.events.send(new PutEventsCommand({ Entries: [{ EventBusName: NAMES.bus, Source: "chaos-pub-probe", DetailType: "Probe", Detail: "{}" }] }));
+    await new Promise((r) => setTimeout(r, 1000));
+    const viaFifo = await pub.takeOrder(1);
+    process.stdout.write(`[fidelity 7] FIFO target delivered: ${viaFifo ? "yes" : "no"}\n`);
+    expect(viaFifo).toBeNull(); // if this starts failing, the emulator gained FIFO targets: good news, update D6
+    await aws.events.send(new RemoveTargetsCommand({ Rule: ruleName, EventBusName: NAMES.bus, Ids: ["fifo"] }));
+    await aws.events.send(new DeleteRuleCommand({ Name: ruleName, EventBusName: NAMES.bus }));
+  }, 15_000);
+});
+
+describe("behaviour 8: S3 versioning keeps the previous receipt; presigned GET resolves", () => {
+  it("overwriting a receipt leaves two versions and the presigned URL returns the latest", async () => {
+    const key = await pub.writeReceipt("ver-ivy", 1, "beer", 5.5, 12);
+    await pub.writeReceipt("ver-ivy", 1, "beer", 5.5, 12, "corrected");
+    const versions = await aws.s3.send(new ListObjectVersionsCommand({ Bucket: NAMES.receiptsBucket, Prefix: key }));
+    expect((versions.Versions ?? []).length).toBe(2);
+    const url = await pub.presignReceipt(key);
+    expect(url).toContain(key);
+    const fetched = await aws.s3.send(new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }));
+    const text = await fetched.Body?.transformToString();
+    expect(text).toContain("corrected");
+    const listed = await pub.listReceipts(8);
+    expect(listed.map((r) => r.key)).toContain(key);
+  });
+});
