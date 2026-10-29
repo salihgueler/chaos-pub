@@ -52,7 +52,7 @@ export interface Tab {
   readonly status: TabStatus;
   readonly owed: number;
   readonly drinks: number;
-  readonly lastReceipt: string;
+  readonly charged: readonly string[];
 }
 
 export class PubAws {
@@ -211,7 +211,7 @@ export class PubAws {
           status: { S: "OPEN" },
           owed: { N: "0" },
           drinks: { N: "0" },
-          lastReceipt: { S: "" },
+
         },
       }),
     );
@@ -228,28 +228,34 @@ export class PubAws {
       status: (i.status?.S as TabStatus | undefined) ?? "OPEN",
       owed: Number.parseFloat(i.owed?.N ?? "0"),
       drinks: Number.parseInt(i.drinks?.N ?? "0", 10),
-      lastReceipt: i.lastReceipt?.S ?? "",
+      charged: i.charged?.SS ?? [],
     };
   }
 
   /**
-   * PRD 6.4 Serve: charge the tab once per receipt handle. Behaviour 6: a second
-   * attempt with the same handle fails on the condition and changes nothing.
+   * PRD 6.4 Serve: charge the tab once per ORDER. Behaviour 6: a second attempt for
+   * the same order fails on the condition and changes nothing.
+   *
+   * The key is the SQS MessageId, which is stable across redeliveries. A receipt
+   * handle is not: every receive mints a new one, so keying on it would let a
+   * forgotten order be charged twice when it came back (found by the forget test).
+   * Charged ids live in a string set so an old order returning late is caught too.
    * Returns false when the condition failed (the "tab protected" moment).
    */
-  async chargeTab(patronId: string, drink: Drink, receiptHandle: string, price = PRICES[drink]): Promise<boolean> {
+  async chargeTab(patronId: string, drink: Drink, orderId: string, price = PRICES[drink]): Promise<boolean> {
     try {
       await this.aws.dynamo.send(
         new UpdateItemCommand({
           TableName: NAMES.tabsTable,
           Key: { patronId: { S: patronId } },
-          UpdateExpression: "ADD owed :price, drinks :one SET lastReceipt = :rh",
-          ConditionExpression: "lastReceipt <> :rh AND #st = :open",
+          UpdateExpression: "ADD owed :price, drinks :one, charged :ids",
+          ConditionExpression: "(attribute_not_exists(charged) OR NOT contains(charged, :id)) AND #st = :open",
           ExpressionAttributeNames: { "#st": "status" },
           ExpressionAttributeValues: {
             ":price": { N: price.toFixed(2) },
             ":one": { N: "1" },
-            ":rh": { S: receiptHandle },
+            ":ids": { SS: [orderId] },
+            ":id": { S: orderId },
             ":open": { S: "OPEN" },
           },
         }),

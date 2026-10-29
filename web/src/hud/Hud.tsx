@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 import type { ClientMessage } from "@chaos-pub/shared";
+import { DRINKS, PRICES, type Drink } from "@chaos-pub/shared";
 import { clockLabel, usePub } from "../store";
+import { DrinkGlyph } from "../scene/Patron";
+
+const OFFER_KEYS: Readonly<Record<Drink, string>> = { beer: "1", wine: "2", cola: "3", water: "4" };
 
 interface Props {
   readonly send: (message: ClientMessage) => void;
@@ -30,8 +34,10 @@ export function Hud({ send }: Props): React.JSX.Element {
     return () => clearTimeout(timer);
   }, [toasts, dismissToast]);
 
-  const ready = connection === "open" && snapshot !== null && !snapshot.nightOver;
+  const slumped = snapshot?.bartender.slumped ?? false;
+  const ready = connection === "open" && snapshot !== null && !snapshot.nightOver && !slumped;
   const idle = snapshot?.bartender.action === "idle";
+  const offer = snapshot?.offer ?? null;
   const ticket = snapshot?.ticket ?? null;
   const payer = snapshot?.patrons.find((p) => p.wantsToPay) ?? null;
   const bac = snapshot?.bartender.bac ?? 0;
@@ -90,6 +96,33 @@ export function Hud({ send }: Props): React.JSX.Element {
         </dl>
       </aside>
 
+      {offer && (
+        <section className="hud__panel offer" aria-label={`${offer.patronName} offers you a drink`} role="dialog">
+          <div className="offer__line">
+            <strong>{offer.patronName}:</strong> "Go on, have one for yourself."
+          </div>
+          <div className="offer__drinks">
+            {DRINKS.map((d) => (
+              <button key={d} type="button" className="hud__button hud__button--offer" disabled={slumped} onClick={() => send({ type: "answerOffer", drink: d })}>
+                <DrinkGlyph drink={d} size={18} />
+                {d} <kbd>{OFFER_KEYS[d]}</kbd>
+              </button>
+            ))}
+          </div>
+          <div className="offer__hint">Beer +15, wine +25, cola 0, water -20. Water is also free at any time (W). You cannot say no.</div>
+        </section>
+      )}
+
+      {slumped && (
+        <div className="slump" role="status">
+          <div className="slump__zzz" aria-hidden="true">zzz</div>
+          <div>The bartender is face down on the bar. {Math.ceil(snapshot?.bartender.slumpRemaining ?? 0)}s. Orders keep coming.</div>
+          <button type="button" className="hud__button" onClick={() => send({ type: "drinkWater" })}>
+            Water, now <kbd>W</kbd>
+          </button>
+        </div>
+      )}
+
       <section className="hud__panel hud__panel--bottom actions" aria-label="Bartender actions">
         <button type="button" className="hud__button" disabled={!ready || !idle || ticket !== null} onClick={() => send({ type: "takeOrder" })}>
           Take order <kbd>Space</kbd>
@@ -100,7 +133,7 @@ export function Hud({ send }: Props): React.JSX.Element {
         <button type="button" className="hud__button" disabled={!ready || !payer} onClick={() => payer && send({ type: "settle", patronId: payer.id })} title={payer ? `Settle ${payer.name}'s tab` : "Nobody is asking for the bill"}>
           Settle{payer ? ` ${payer.name}` : ""} <kbd>click</kbd>
         </button>
-        <button type="button" className="hud__button hud__button--quiet" disabled={!ready || !idle} onClick={() => send({ type: "drinkWater" })}>
+        <button type="button" className="hud__button hud__button--quiet" disabled={connection !== "open" || !idle} onClick={() => send({ type: "drinkWater" })} title={`Water: BAC -20, costs 2 seconds. Prices: beer £${PRICES.beer.toFixed(2)}, wine £${PRICES.wine.toFixed(2)}, cola £${PRICES.cola.toFixed(2)}.`}>
           Water <kbd>W</kbd>
         </button>
         <button type="button" className="hud__button hud__button--quiet" disabled title="Milestone 4">

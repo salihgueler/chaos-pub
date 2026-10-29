@@ -52,6 +52,53 @@ describe("behaviour 1: FIFO order within a message group", () => {
   });
 });
 
+describe("behaviours 2 and 3: groups interleave; an undeleted message reappears and holds its group", () => {
+  it("2: with Maggie's message in flight, Des's order is still delivered", async () => {
+    await drainVisible();
+    await pub.sendOrder({ patronId: "il-maggie", drink: "beer", orderNo: 1, night: 2 });
+    await pub.sendOrder({ patronId: "il-maggie", drink: "beer", orderNo: 2, night: 2 });
+    await pub.sendOrder({ patronId: "il-des", drink: "cola", orderNo: 1, night: 2 });
+    const first = await pub.takeOrder(1);
+    expect(first?.patronId).toBe("il-maggie");
+    expect(first?.orderNo).toBe(1);
+    // Maggie's group is now blocked behind her in-flight message; Des must still come through.
+    const second = await pub.takeOrder(1);
+    expect(second?.patronId).toBe("il-des");
+    // Nothing else is receivable: Maggie #2 waits for #1.
+    const third = await pub.takeOrder(1);
+    expect(third).toBeNull();
+    if (first) await pub.completeOrder(first.receiptHandle);
+    if (second) await pub.completeOrder(second.receiptHandle);
+    const fourth = await pub.takeOrder(1);
+    expect(fourth?.patronId).toBe("il-maggie");
+    expect(fourth?.orderNo).toBe(2);
+    if (fourth) await pub.completeOrder(fourth.receiptHandle);
+    process.stdout.write("[fidelity 2] groups interleave: yes; a group holds behind its in-flight message: yes\n");
+  }, 20_000);
+
+  it("3: a received, undeleted message reappears after the visibility timeout with receive count 2, and its group waited", async () => {
+    await drainVisible();
+    await pub.sendOrder({ patronId: "vis-priya", drink: "wine", orderNo: 1, night: 3 });
+    await pub.sendOrder({ patronId: "vis-priya", drink: "wine", orderNo: 2, night: 3 });
+    const first = await pub.takeOrder(1);
+    expect(first?.orderNo).toBe(1);
+    expect(first?.receiveCount).toBe(1);
+    // Within the timeout: the group is held, so #2 is not delivered.
+    expect(await pub.takeOrder(1)).toBeNull();
+    await new Promise((r) => setTimeout(r, (VISIBILITY_TIMEOUT_SECONDS + 0.5) * 1000));
+    // After the timeout: #1 comes back first (not #2), with the count incremented.
+    const again = await pub.takeOrder(1);
+    expect(again?.orderNo).toBe(1);
+    expect(again?.receiveCount).toBe(2);
+    expect(again?.receiptHandle).not.toBe(first?.receiptHandle);
+    if (again) await pub.completeOrder(again.receiptHandle);
+    const next = await pub.takeOrder(1);
+    expect(next?.orderNo).toBe(2);
+    if (next) await pub.completeOrder(next.receiptHandle);
+    process.stdout.write("[fidelity 3] redelivery after timeout with count 2: yes; FIFO order kept across the redelivery: yes\n");
+  }, 30_000);
+});
+
 describe("behaviour 4: content-based deduplication drops an identical order sent twice", () => {
   it("the second identical body returns the same MessageId and only one message is queued", async () => {
     await drainVisible();
@@ -102,27 +149,27 @@ describe("behaviour 5: the fourth receive goes to the DLQ at maxReceiveCount=3",
 });
 
 describe("behaviour 6: conditional UpdateItem fails and changes nothing", () => {
-  it("charging the same receipt handle twice bills once", async () => {
+  it("charging the same order id twice bills once", async () => {
     await pub.openTab("cond-priya", "Priya", 2);
-    expect(await pub.chargeTab("cond-priya", "beer", "rh-1")).toBe(true);
-    expect(await pub.chargeTab("cond-priya", "beer", "rh-1")).toBe(false);
+    expect(await pub.chargeTab("cond-priya", "beer", "order-1")).toBe(true);
+    expect(await pub.chargeTab("cond-priya", "beer", "order-1")).toBe(false);
     const tab = await pub.readTab("cond-priya");
     expect(tab?.owed).toBe(5.5);
     expect(tab?.drinks).toBe(1);
-    expect(await pub.chargeTab("cond-priya", "wine", "rh-2")).toBe(true);
+    expect(await pub.chargeTab("cond-priya", "wine", "order-2")).toBe(true);
     expect((await pub.readTab("cond-priya"))?.owed).toBe(12.5);
   });
 
   it("settling twice: the second attempt fails on status=OPEN and the amount is unchanged", async () => {
     await pub.openTab("settle-len", "Len", 3);
-    await pub.chargeTab("settle-len", "cola", "rh-a");
+    await pub.chargeTab("settle-len", "cola", "order-a");
     expect(await pub.settleTab("settle-len")).toBe(3.0);
     expect(await pub.settleTab("settle-len")).toBeNull();
     const tab = await pub.readTab("settle-len");
     expect(tab?.status).toBe("SETTLED");
     expect(tab?.owed).toBe(3.0);
     // A charge after settlement is refused too (status condition).
-    expect(await pub.chargeTab("settle-len", "beer", "rh-b")).toBe(false);
+    expect(await pub.chargeTab("settle-len", "beer", "order-b")).toBe(false);
   });
 });
 

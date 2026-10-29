@@ -61,11 +61,27 @@ export interface BartenderState {
   readonly band: BacBand;
   readonly holding: Drink | null;
   readonly slumped: boolean;
+  /** Seconds left in the slump, 0 when upright. */
+  readonly slumpRemaining: number;
   readonly action: BartenderAction;
   /** Seat the bartender is walking to or serving; null when at the taps. */
   readonly targetSeat: number | null;
   /** Fraction 0..1 of the current action already done; drives the walk and pour animation. */
   readonly actionProgress: number;
+}
+
+/** A patron's "one for yourself" (PRD 6.4): open until answered. */
+export interface OfferState {
+  readonly patronId: string;
+  readonly patronName: string;
+  readonly openedAt: number; // tick time in seconds
+}
+
+/** A dark disc on the floor that fades (PRD section 3). */
+export interface SpillState {
+  readonly id: string;
+  readonly seat: number;
+  readonly age: number; // seconds since the drop
 }
 
 export interface Snapshot {
@@ -78,6 +94,8 @@ export interface Snapshot {
   readonly bartender: BartenderState;
   readonly patrons: readonly PatronState[];
   readonly ticket: TicketState | null;
+  readonly offer: OfferState | null;
+  readonly spills: readonly SpillState[];
   readonly queueDepth: number;
   readonly queueInFlight: number;
   readonly happyHour: boolean;
@@ -121,6 +139,14 @@ export type GameEventKind =
   | "alreadySettled"
   | "walkout"
   | "arrived"
+  | "offer"
+  | "drank"
+  | "wrongDrink"
+  | "dropped"
+  | "forgot"
+  | "slump"
+  | "wake"
+  | "water"
   | "info";
 
 /** A discrete thing that happened, for toasts and sounds; state itself travels in snapshots. */

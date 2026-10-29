@@ -123,8 +123,10 @@ async function main(): Promise<void> {
           void game.drinkWater().catch(fail);
           return;
         case "answerOffer":
+          void game.answerOffer(parsed.drink).catch(fail);
+          return;
         case "happyHour":
-          send(ws, { type: "error", message: `${parsed.type} arrives in a later milestone` });
+          send(ws, { type: "error", message: "happyHour arrives in milestone 4" });
           return;
       }
     });

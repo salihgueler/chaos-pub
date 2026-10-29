@@ -11,6 +11,7 @@ import {
   BAC_EFFECT,
   PRICES,
   bandFor,
+  type BacBand,
   type BartenderAction,
   type Drink,
   type GameEvent,
@@ -49,6 +50,9 @@ type ActionStep =
   | { kind: "serve"; until: number; ticket: Ticket; drink: Drink; seat: number }
   | { kind: "drinkWater"; until: number };
 
+/** Test seam: force the next chaos roll instead of using the RNG. Cleared after one use. */
+export type ForcedChaos = "wrongDrink" | "drop" | "forget" | null;
+
 export interface GameOptions {
   readonly seed: number;
   readonly now?: () => number;
@@ -72,6 +76,15 @@ export class Game {
   private step: ActionStep | null = null;
   private bac = 0;
   private till = 0;
+  private offer: { patronId: string; patronName: string; openedAt: number } | null = null;
+  private nextOfferAt: number = NIGHT.offerEverySeconds;
+  private slumpUntil: number | null = null;
+  private spills: { id: string; seat: number; at: number }[] = [];
+  private spillSeq = 0;
+  /** Once-per-night fun beats (PRD 6.5); the key is the beat name. */
+  private readonly beatsFired = new Set<string>();
+  /** Tests set this to make the next serve take a specific chaos path regardless of BAC. */
+  forceNextChaos: ForcedChaos = null;
   private tickCount = 0;
   private queueDepth = { visible: 0, inFlight: 0 };
   private lastQueuePoll = 0;
@@ -109,8 +122,11 @@ export class Game {
     this.bac = Math.max(0, this.bac - NIGHT.bacDecayPerSecond * 0.1);
     await this.arrivals(t);
     await this.patronOrders(t);
+    this.offers(t);
+    this.wakeUp(t);
     await this.advanceStep(t);
     this.leavers(t);
+    this.spills = this.spills.filter((sp) => t - sp.at < 25);
     if (t - this.lastQueuePoll > 1) {
       this.lastQueuePoll = t;
       this.queueDepth = await this.aws.queueDepth().catch(() => this.queueDepth);
@@ -177,10 +193,41 @@ export class Game {
     }
   }
 
+  /** PRD 6.2/6.4: about every 25 seconds a seated patron offers "one for yourself". */
+  private offers(t: number): void {
+    if (this.offer || t < this.nextOfferAt || this.slumpUntil !== null) return;
+    const candidates = [...this.seated.values()].filter((p) => p.leavingAt === null && p.drinksServed > 0);
+    if (candidates.length === 0) return;
+    const p = this.rng.pick(candidates);
+    this.offer = { patronId: p.plan.id, patronName: p.plan.name, openedAt: t };
+    this.nextOfferAt = t + NIGHT.offerEverySeconds;
+    this.event("offer", `${p.plan.name}: "Go on, have one for yourself." (1 beer, 2 wine, 3 cola, 4 water)`, p.plan.id);
+  }
+
+  /** Wasted band: slump for 8 seconds, then come round at BAC 70 and hiccup the queue depth. */
+  private startSlump(t: number): void {
+    this.slumpUntil = t + 8;
+    this.step = null;
+    this.event("slump", "The bartender slumps on the bar. Nothing is getting served.");
+  }
+
+  private wakeUp(t: number): void {
+    if (this.slumpUntil === null || t < this.slumpUntil) return;
+    this.slumpUntil = null;
+    this.bac = Math.min(this.bac, 70);
+    const depth = this.queueDepth.visible + this.queueDepth.inFlight;
+    this.event("wake", `*hic* ...${depth} orders?`);
+  }
+
+  private isSlumped(): boolean {
+    return this.slumpUntil !== null;
+  }
+
   // Player actions -----------------------------------------------------------
 
   /** Space. `waitSeconds` is the long-poll wait; the UI uses 1, tests use 0. */
   async takeOrder(waitSeconds = 1): Promise<void> {
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
     if (this.busy || this.step) return this.event("handsFull", "Hands full");
     if (this.ticket) return this.event("handsFull", "A ticket is already on the bar");
     this.busy = true;
@@ -219,6 +266,7 @@ export class Game {
 
   /** Enter, or click the patron. */
   async serve(): Promise<void> {
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
     if (this.busy || this.step) return this.event("handsFull", "Hands full");
     const ticket = this.ticket;
     if (!ticket) return this.event("nothingWaiting", "No ticket on the bar; take an order first");
@@ -236,6 +284,7 @@ export class Game {
 
   /** Click a patron holding a bill. */
   async settle(patronId: string): Promise<void> {
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
     if (this.busy) return;
     const patron = this.patronById(patronId);
     if (!patron) return this.event("info", "Nobody by that name at the bar");
@@ -243,7 +292,7 @@ export class Game {
     try {
       const amount = await this.aws.settleTab(patronId);
       if (amount === null) {
-        this.event("alreadySettled", `${patron.plan.name}'s tab is already settled`, patronId);
+        this.event("alreadySettled", this.beatOnce("double-settle") ? `${patron.plan.name}'s tab is already settled. The bartender shrugs at the till.` : `${patron.plan.name}'s tab is already settled`, patronId);
         return;
       }
       this.till += amount;
@@ -257,10 +306,26 @@ export class Game {
     }
   }
 
-  /** W. */
+  /** W. Always available (even mid-slump: it is how you come round faster). */
   async drinkWater(): Promise<void> {
-    if (this.busy || this.step) return this.event("handsFull", "Hands full");
+    if (this.busy || (this.step && this.step.kind !== "drinkWater")) return this.event("handsFull", "Hands full");
+    if (this.step) return;
     this.step = { kind: "drinkWater", until: this.elapsedSeconds() + 2 };
+  }
+
+  /** 1 to 4 while an offer is open. PRD 6.4: the offer cannot be refused, only answered. */
+  async answerOffer(drink: Drink): Promise<void> {
+    const offer = this.offer;
+    if (!offer) return this.event("info", "Nobody is offering right now");
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
+    this.offer = null;
+    const before = this.bac;
+    this.bac = Math.max(0, Math.min(100, this.bac + BAC_EFFECT[drink]));
+    const name = offer.patronName;
+    const line =
+      drink === "water" ? `A water with ${name}. Sensible.` : drink === "cola" ? `A cola with ${name}.` : `Cheers, ${name}. (${drink}, BAC ${Math.round(before)} to ${Math.round(this.bac)})`;
+    this.event("drank", line, offer.patronId);
+    if (this.bac >= 85 && !this.isSlumped()) this.startSlump(this.elapsedSeconds());
   }
 
   // Timed steps --------------------------------------------------------------
@@ -270,11 +335,19 @@ export class Game {
     if (!step || t < step.until) return;
     switch (step.kind) {
       case "pour": {
+        const seat = this.patronById(step.ticket.patronId)?.seat ?? 0;
         if (this.chaosDrop()) {
           this.step = null;
+          this.metrics.spills += 1;
+          this.till = Math.max(0, this.till - 2.0);
+          this.spillSeq += 1;
+          this.spills.push({ id: `spill-${this.spillSeq}`, seat, at: t });
+          // The order stays in flight; its ring runs down and the ticket comes back.
+          this.ticket = null;
+          this.event("dropped", `Crash. ${step.drink} all over the floor. Breakage £2.00; the order will come back round.`, step.ticket.patronId);
           return;
         }
-        this.step = { kind: "serve", until: t + this.walkSeconds(), ticket: step.ticket, drink: step.drink, seat: this.patronById(step.ticket.patronId)?.seat ?? 0 };
+        this.step = { kind: "serve", until: t + this.walkSeconds(), ticket: step.ticket, drink: step.drink, seat };
         return;
       }
       case "serve": {
@@ -285,7 +358,8 @@ export class Game {
       case "drinkWater": {
         this.step = null;
         this.bac = Math.max(0, this.bac + BAC_EFFECT.water);
-        this.event("info", "Water. The room steadies a little.");
+        if (this.slumpUntil !== null) this.slumpUntil = Math.min(this.slumpUntil, t + 2);
+        this.event("water", this.beatOnce("water-sigh") ? "Water. A long sigh. The room steadies." : "Water. The room steadies a little.");
         return;
       }
     }
@@ -295,10 +369,24 @@ export class Game {
     this.busy = true;
     try {
       const patron = this.patronById(ticket.patronId);
+      const name = patron?.plan.name ?? ticket.patronId;
+      if (drink !== ticket.drink) {
+        // Tipsy: the wrong drink. Beat 1: beer in a wine glass gets drunk anyway, once a night.
+        if (ticket.drink === "wine" && drink === "beer" && this.beatOnce("beer-in-wine-glass")) {
+          this.event("wrongDrink", `${name} looks at the beer in the wine glass, shrugs, and drinks it anyway.`, ticket.patronId);
+          // Falls through: served as beer at beer price.
+        } else {
+          // Refused: the glass goes back, the message is NOT deleted, redelivery after the
+          // timeout. ChangeMessageVisibility is NotImplemented on 1.0.54, so the ring runs down.
+          this.event("wrongDrink", `${name}: "That's a ${drink}. I asked for a ${ticket.drink}." The order will come back round.`, ticket.patronId);
+          this.ticket = null;
+          return;
+        }
+      }
       const price = PRICES[drink];
-      const charged = await this.aws.chargeTab(ticket.patronId, drink, ticket.receiptHandle, price);
+      const charged = await this.aws.chargeTab(ticket.patronId, drink, ticket.messageId, price);
       if (!charged) {
-        this.event("tabProtected", `Tab protected: ${patron?.plan.name ?? ticket.patronId} was not charged twice`, ticket.patronId);
+        this.event("tabProtected", `Tab protected: ${name} was not charged twice (ConditionalCheckFailedException)`, ticket.patronId);
       } else {
         await this.aws.writeReceipt(ticket.patronId, ticket.orderNo, drink, price, Math.round(this.bac));
         this.metrics.drinksServed += 1;
@@ -310,7 +398,9 @@ export class Game {
         }
         this.event("served", `${patron?.plan.name ?? ticket.patronId} gets a ${drink}`, ticket.patronId);
       }
-      if (!this.chaosForgetToDelete()) {
+      if (this.chaosForgetToDelete()) {
+        this.event("forgot", "Served, and... what was I doing? (the order was never deleted; it will come back and the tab has to hold)", ticket.patronId);
+      } else {
         await this.aws.completeOrder(ticket.receiptHandle);
       }
       if (this.ticket?.receiptHandle === ticket.receiptHandle) this.ticket = null;
@@ -319,26 +409,55 @@ export class Game {
     }
   }
 
-  // Chaos hooks (milestone 3 fills these in; milestone 2 is sober) --------------
+  // Chaos (PRD 6.5) ------------------------------------------------------------
 
+  private band(): BacBand {
+    return bandFor(this.bac);
+  }
+
+  /** Sober 1 s, then slower with BAC, up to 3 s. */
   private pourSeconds(): number {
-    return 1.0;
+    return 1.0 + (this.bac / 100) * 2.0;
   }
 
   private walkSeconds(): number {
-    return 0.8;
+    return 0.8 + (this.bac / 100) * 0.8;
   }
 
+  /** Tipsy and above: 10 percent chance per serve to pick the wrong drink. */
   private chaosWrongDrink(drink: Drink): Drink {
-    return drink;
+    const forced = this.forceNextChaos === "wrongDrink";
+    if (forced) this.forceNextChaos = null;
+    if (!forced && (this.band() === "sober" || this.rng.next() >= 0.1)) return drink;
+    const others = (Object.keys(PRICES) as Drink[]).filter((d) => d !== drink);
+    return this.rng.pick(others);
   }
 
+  /** Drunk and above: 25 percent chance per serve to drop the glass. */
   private chaosDrop(): boolean {
-    return false;
+    if (this.forceNextChaos === "drop") {
+      this.forceNextChaos = null;
+      return true;
+    }
+    const b = this.band();
+    return (b === "drunk" || b === "wasted") && this.rng.next() < 0.25;
   }
 
+  /** Drunk and above: 15 percent chance to serve but forget to delete the message. */
   private chaosForgetToDelete(): boolean {
-    return false;
+    if (this.forceNextChaos === "forget") {
+      this.forceNextChaos = null;
+      return true;
+    }
+    const b = this.band();
+    return (b === "drunk" || b === "wasted") && this.rng.next() < 0.15;
+  }
+
+  /** Fire a named fun beat at most once per night. */
+  private beatOnce(name: string): boolean {
+    if (this.beatsFired.has(name)) return false;
+    this.beatsFired.add(name);
+    return true;
   }
 
   // Snapshot -----------------------------------------------------------------
@@ -392,13 +511,16 @@ export class Game {
         bac: Math.round(this.bac),
         band: bandFor(this.bac),
         holding: this.step && this.step.kind !== "drinkWater" ? this.step.drink : null,
-        slumped: false,
+        slumped: this.isSlumped(),
+        slumpRemaining: this.slumpUntil === null ? 0 : Math.max(0, this.slumpUntil - t),
         action,
         targetSeat: this.step?.kind === "serve" ? this.step.seat : null,
         actionProgress: this.step ? Math.min(1, Math.max(0, (t - stepStart) / (this.step.until - stepStart))) : 0,
       },
       patrons,
       ticket,
+      offer: this.offer ? { ...this.offer } : null,
+      spills: this.spills.map((sp) => ({ id: sp.id, seat: sp.seat, age: t - sp.at })),
       queueDepth: this.queueDepth.visible,
       queueInFlight: this.queueDepth.inFlight,
       happyHour: false,

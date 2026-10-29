@@ -463,3 +463,104 @@ body,
   border-color: var(--hud-red);
   color: var(--hud-red);
 }
+
+
+/* Milestone 3: offers, slump, chaos toasts */
+
+.offer {
+  left: 50%;
+  bottom: 170px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  border-color: var(--hud-amber);
+  max-width: calc(100vw - 32px);
+}
+
+.offer__line {
+  font-size: 15px;
+}
+
+.offer__drinks {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.hud__button--offer {
+  text-transform: capitalize;
+}
+
+.offer__hint {
+  color: var(--hud-muted);
+  font-size: 12px;
+}
+
+.slump {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: radial-gradient(ellipse at center, rgba(18, 12, 8, 0.15), rgba(18, 12, 8, 0.75));
+  color: var(--hud-fg);
+  font-size: 16px;
+  pointer-events: auto;
+  text-align: center;
+  padding: 24px;
+}
+
+.slump__zzz {
+  font-size: 48px;
+  font-weight: 700;
+  color: var(--hud-amber);
+  letter-spacing: 0.1em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .slump__zzz {
+    animation: drift 2.4s ease-in-out infinite;
+  }
+  @keyframes drift {
+    0%,
+    100% {
+      transform: translateY(0) rotate(-4deg);
+    }
+    50% {
+      transform: translateY(-10px) rotate(4deg);
+    }
+  }
+}
+
+.toast--dropped,
+.toast--wrongDrink,
+.toast--forgot {
+  border-color: #e0834f;
+}
+
+.toast--slump {
+  border-color: var(--hud-red);
+}
+
+.toast--offer,
+.toast--drank {
+  border-color: var(--hud-amber);
+}
+
+.toast--water,
+.toast--wake {
+  border-color: #8fb8c9;
+}
+
+.toasts {
+  bottom: 170px;
+}
+
+.offer ~ .toasts {
+  bottom: 300px;
+}

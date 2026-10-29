@@ -1,6 +1,6 @@
 # Chaos Pub: PRD
 
-Version 0.4, 2026-10-29. Owner: Salih. Status: v1 design final; milestones 1 and 2 built. Four emulator findings from milestone 2 folded into sections 5, 8 and 12 (D27 to D30).
+Version 0.5, 2026-10-29. Owner: Salih. Status: v1 design final; milestones 1 to 3 built. Emulator findings from milestones 2 and 3 folded into sections 5, 6.4, 8 and 12 (D27 to D31).
 
 ## 1. What this is
 
@@ -130,7 +130,7 @@ Actions, each with a keyboard shortcut and a labelled HUD button; patrons and bi
 | Action | Key | What happens |
 |---|---|---|
 | Take order | Space | `ReceiveMessage` (long poll, max 1). The order appears on the bar as a ticket. The message is now in flight; the visibility timer (8 s) starts and is drawn as a thin ring around the ticket. |
-| Pour and serve | Enter, or click the patron | The bartender walks to the tap or bottle, pours (1 to 3 s depending on BAC), carries the glass to the patron. On arrival: `UpdateItem` on the tab with `ADD owed :price, drinks :one` and a condition that `lastReceipt <> :receiptHandle` (idempotency), then `PutObject` receipt, then `DeleteMessage`. |
+| Pour and serve | Enter, or click the patron | The bartender walks to the tap or bottle, pours (1 to 3 s depending on BAC), carries the glass to the patron. On arrival: `UpdateItem` on the tab with `ADD owed :price, drinks :one, charged :orderId` and the condition `NOT contains(charged, :orderId)` (idempotency keyed on the SQS `MessageId`, which is stable across redeliveries; a receipt handle is not, see D31), then `PutObject` receipt, then `DeleteMessage`. |
 | Settle a tab | Click a patron holding a bill | Conditional `status=OPEN` to `SETTLED`, till increases. |
 | Answer "one for yourself" | 1 beer, 2 wine, 3 cola, 4 water | Only available while an offer is open. The bartender cannot pour themselves a beer or wine unprompted; temptation always arrives from a patron, and the offer cannot be refused. |
 | Drink water | W | Always available, no patron needed, costs 2 seconds of serving time. |
@@ -215,8 +215,8 @@ Everything is DOM over the canvas, audited with `impeccable detect`. Ember, 14 p
 The game keeps a list of expectations and ticks or crosses them during play, shown on the closing screen and written to `fidelity-report.json`:
 
 1. FIFO order preserved within a `MessageGroupId`.
-2. Groups interleave: a stuck patron never blocks another patron's order. (Unverified on 1.0.54 before this project.)
-3. A received, undeleted message reappears after `VisibilityTimeout`, and the rest of its group waits until then. (Group blocking unverified.)
+2. Groups interleave: a stuck patron never blocks another patron's order. **Verified on 1.0.54: matches AWS.** With Maggie's message in flight, Des's order is delivered and Maggie's second order is held until her first is deleted.
+3. A received, undeleted message reappears after `VisibilityTimeout`, and the rest of its group waits until then. **Verified on 1.0.54: matches AWS.** The message returns first with `ApproximateReceiveCount` 2 and a new receipt handle; its group waited.
 4. Content-based deduplication drops an identical order sent twice within the window. **Verified on 1.0.54: works** (same `MessageId` returned, one message queued). Consequence: order bodies carry a per-night nonce, or a restarted night with the same seed loses its first round to the previous night's identical bodies (D29).
 5. The fourth receive of the same message goes to the DLQ at `maxReceiveCount=3`. **On 1.0.54 the redrive policy is stored but never applied**: the receive count climbs past 3 (standard and FIFO alike) and nothing moves. The game performs its own dead-letter step at receive 4 (D28) so the walkout still happens and the walkouts queue still counts them. Also found: `ChangeMessageVisibility` is `NotImplemented`, so a refused drink waits out the full timeout (D30).
 6. `UpdateItem` with a failing condition returns `ConditionalCheckFailedException` and changes nothing.
@@ -225,13 +225,13 @@ The game keeps a list of expectations and ticks or crosses them during play, sho
 9. CloudWatch `GetMetricStatistics` returns what `PutMetricData` sent; the alarm transitions to `ALARM` above the threshold. (Alarm evaluation unverified.)
 10. `PurgeQueue` returns `NotImplemented` (expected on this build; the game treats it as known).
 
-Items 2, 3 and 9 remain unverified. New knowledge for the emulator team so far (all from milestone 2's tests, each reproducible with `npm test`): dedup works (4); redrive is stored but not applied (5); EventBridge reaches standard queues only and ignores input transformers (7); `ChangeMessageVisibility` is `NotImplemented`.
+Item 9 remains unverified (milestone 4). Items 2 and 3 matched AWS. New knowledge for the emulator team so far (all from milestone 2's tests, each reproducible with `npm test`): dedup works (4); redrive is stored but not applied (5); EventBridge reaches standard queues only and ignores input transformers (7); `ChangeMessageVisibility` is `NotImplemented`.
 
 ## 9. Milestones
 
 1. Skeleton (day 1): repo, workspaces, bootstrap creates all resources against a running emulator, WebSocket echo, empty bar scene with lamp and counter. **Done 2026-10-29.**
 2. Core loop (day 2): patrons arrive and order, take and serve work end to end, tabs update, receipts land, settle and leave. Integration tests 1, 4, 5, 6, 7, 8. **Done 2026-10-29**; 4 added early because dedup surfaced on the first restart.
-3. Chaos (day 3): BAC, bands, wrong drink, drop, double-charge protection, wasted slump, DLQ walkouts, water. Integration tests 2, 3, 4.
+3. Chaos (day 3): BAC, bands, wrong drink, drop, double-charge protection, wasted slump, DLQ walkouts, water. Integration tests 2, 3, 4. **Done 2026-10-29.**
 4. Happy hour, polaroid wall, inspector and metrics, closing screen, fidelity report (day 4).
 5. Polish (day 5): scripted fun beats, sounds, reduced motion, impeccable clean, README, booth mode (auto-restart a new night after the closing screen).
 
@@ -282,4 +282,5 @@ Round 3, 2026-10-28:
 - D27 (milestone 2, replaces the open half of D6) EventBridge on 1.0.54 delivers to standard queues only; FIFO targets and input transformers deliver nothing. The happy-hour rule's sole target is the announcements queue and the back office fans out per patron. The HUD still names the path that ran.
 - D28 (milestone 2) The redrive policy is stored but not applied on 1.0.54, so the game walks a patron out itself when their order comes back a fourth time, moves the message to the walkouts queue by hand and marks the tab `WALKED_OUT`. Fidelity test 5 asserts the current behaviour and flips when the emulator starts applying redrive.
 - D29 (milestone 2) Content-based deduplication works, so every order body carries a per-night nonce (`night`). Two identical shouts from one patron in one night still dedup, as the design wants.
+- D31 (milestone 3) The tab's idempotency key is the SQS `MessageId`, not the receipt handle. The forget-to-delete test showed a redelivery arrives with a NEW receipt handle (on AWS too), so a handle-keyed condition would have double-charged. Charged ids are kept in a string set so an old order returning late is also refused. This is the first time a chaos mechanic changed the design rather than confirming it.
 - D30 (milestone 2) `ChangeMessageVisibility` is `NotImplemented`, so a refused wrong drink (milestone 3) waits out the 8-second timeout rather than being returned early; the ring simply runs down. Startup drains stale orders by receive-and-delete because `PurgeQueue` is also not implemented.

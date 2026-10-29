@@ -24,6 +24,18 @@ export function App(): React.JSX.Element {
         case "W":
           send({ type: "drinkWater" });
           return;
+        case "1":
+          if (snap?.offer) send({ type: "answerOffer", drink: "beer" });
+          return;
+        case "2":
+          if (snap?.offer) send({ type: "answerOffer", drink: "wine" });
+          return;
+        case "3":
+          if (snap?.offer) send({ type: "answerOffer", drink: "cola" });
+          return;
+        case "4":
+          if (snap?.offer) send({ type: "answerOffer", drink: "water" });
+          return;
         case "e":
         case "E":
           send({ type: "echo", payload: { key: "E", at: Date.now() } });

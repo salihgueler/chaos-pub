@@ -48,15 +48,17 @@ The browser never talks to AWS. The back office reads the emulator's `config`, `
 
 1. Skeleton: repo, bootstrap, WebSocket echo, empty bar with lamp and counter. **Done.**
 2. Core loop: patrons order, you take and serve, tabs and receipts, settle and leave. **Done.**
-3. Chaos: BAC bands, wrong drink, drops, double-charge protection, slump, DLQ walkouts.
+3. Chaos: BAC bands, wrong drink, drops, double-charge protection, slump, DLQ walkouts. **Done.**
 4. Happy hour, polaroid wall, inspector and metrics, closing screen, fidelity report.
 5. Polish: fun beats, sound, reduced motion, impeccable clean, booth mode.
 
-![Milestone 2: Bea settles up](docs/milestone-2-core-loop.png)
+![Milestone 3: drunk at BAC 62](docs/milestone-3-drunk.png)
 
 ## Playing
 
 Space takes the next order (a ticket lands on the bar with a ring that drains over the 8-second visibility timeout). Enter, or clicking the patron, pours and serves it: the tab is charged with an idempotency condition, a receipt is written to S3, the message is deleted. Click a patron holding a gold bill to settle. W drinks water. Five stools, 12 to 14 patrons a night, 4 real minutes.
+
+Every 25 seconds or so a patron offers you one for yourself; answer with 1 to 4 (beer, wine, cola, water), and you cannot refuse. Tipsy (BAC 30) pours slower and sometimes picks the wrong drink, which the patron refuses, so the order comes back after the 8-second timeout. Drunk (60) drops glasses (£2.00 breakage, a spill on the floor) and sometimes forgets to delete a served order; when it comes back the tab's idempotency condition refuses the second charge. Wasted (85) is an 8-second slump: nothing gets served, patrons stack up. Water is always -20.
 
 ## What the emulator cannot do here (build 1.0.54)
 
