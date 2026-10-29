@@ -68,8 +68,30 @@ async function main(): Promise<void> {
   const broadcast = (message: ServerMessage): void => {
     for (const client of wss.clients) send(client, message);
   };
-  const game = new Game(pub, { seed, emit: broadcast, emulatorBuild: build });
+  let game = new Game(pub, { seed, emit: broadcast, emulatorBuild: build });
   let tick = 0;
+  // PRD 6.12 booth mode: the bartender plays itself and a new night starts 15 s after closing.
+  let booth = process.env.PUB_BOOTH === "1";
+  let nextNightAt: number | null = null;
+  let nightNo = 0;
+  const startNewNight = async (): Promise<void> => {
+    nightNo += 1;
+    const drained = await pub.drainOrders().catch(() => 0);
+    game = new Game(pub, { seed: seed + nightNo, emit: broadcast, emulatorBuild: build });
+    nextNightAt = null;
+    log(`booth: night ${nightNo + 1} starts (seed ${seed + nightNo}, drained ${drained} stale orders)`);
+  };
+  const autopilot = async (): Promise<void> => {
+    const snap = game.snapshot();
+    if (snap.nightOver || snap.bartender.slumped) return;
+    if (snap.offer) return game.answerOffer(snap.offer.openedAt % 3 === 0 ? "wine" : "beer"); // greedy, so the chaos shows
+    const payer = snap.patrons.find((p) => p.wantsToPay);
+    if (payer) return game.settle(payer.id);
+    if (snap.bartender.action !== "idle") return;
+    if (snap.ticket) return game.serve();
+    if (snap.patrons.some((p) => p.bubble)) return game.takeOrder(0);
+    if (!snap.happyHour.used && snap.clockMinutes > 200 && snap.patrons.length >= 3) return game.ringHappyHour();
+  };
 
   http.on("request", (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -150,6 +172,10 @@ async function main(): Promise<void> {
         case "happyHour":
           void game.ringHappyHour().catch(fail);
           return;
+        case "booth":
+          booth = parsed.on;
+          log(`booth mode ${booth ? "on" : "off"}`);
+          return;
       }
     });
   });
@@ -160,11 +186,19 @@ async function main(): Promise<void> {
     ticking = true;
     game
       .tick()
+      .then(async () => {
+        if (booth && tick % 5 === 0) await autopilot().catch(() => {});
+        if (booth && game.snapshot().closing) {
+          nextNightAt ??= Date.now() + 15_000;
+          if (Date.now() >= nextNightAt) await startNewNight();
+        }
+      })
       .catch((e: unknown) => log(`tick failed: ${e instanceof Error ? e.message : String(e)}`))
       .finally(() => {
         ticking = false;
         tick += 1;
-        broadcast(game.snapshot());
+        const snap = game.snapshot();
+        broadcast({ ...snap, booth: { on: booth, nextNightIn: nextNightAt === null ? null : Math.max(0, Math.ceil((nextNightAt - Date.now()) / 1000)) } });
       });
   }, 1000 / SNAPSHOT_HZ);
 

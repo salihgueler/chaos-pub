@@ -25,6 +25,9 @@ export function Hud({ send }: Props): React.JSX.Element {
   const lastError = usePub((s) => s.lastError);
   const toasts = usePub((s) => s.toasts);
   const dismissToast = usePub((s) => s.dismissToast);
+  const muted = usePub((s) => s.muted);
+  const toggleMute = usePub((s) => s.toggleMute);
+  const boothOn = snapshot?.booth?.on ?? false;
 
   // Toasts fade on their own.
   useEffect(() => {
@@ -120,7 +123,9 @@ export function Hud({ send }: Props): React.JSX.Element {
         </div>
       )}
 
-      {snapshot?.closing && <Closing summary={snapshot.closing} />}
+      {boothOn && !snapshot?.closing && <div className="booth-badge" title="Autopilot bartender; a new night starts 15 s after closing (?booth=1)">booth mode</div>}
+
+      {snapshot?.closing && <Closing summary={snapshot.closing} nextNightIn={snapshot.booth?.on ? snapshot.booth.nextNightIn : null} />}
 
       {offer && (
         <section className="hud__panel offer" aria-label={`${offer.patronName} offers you a drink`} role="dialog">
@@ -172,8 +177,8 @@ export function Hud({ send }: Props): React.JSX.Element {
         >
           Happy hour <kbd>H</kbd>
         </button>
-        <button type="button" className="hud__button hud__button--quiet" disabled title="Milestone 5">
-          Mute <kbd>M</kbd>
+        <button type="button" className="hud__button hud__button--quiet" onClick={toggleMute} aria-pressed={!muted} title="Clinks, pours, a glass breaking, the happy hour bell. Off by default.">
+          {muted ? "Sound off" : "Sound on"} <kbd>M</kbd>
         </button>
       </section>
       )}
@@ -194,7 +199,7 @@ export function Hud({ send }: Props): React.JSX.Element {
 
 
 /** PRD 6.9: the closing screen with the score and one line about the emulator, details on a toggle. */
-function Closing({ summary }: { readonly summary: ClosingSummary }): React.JSX.Element {
+function Closing({ summary, nextNightIn }: { readonly summary: ClosingSummary; readonly nextNightIn: number | null }): React.JSX.Element {
   const [details, setDetails] = useState(false);
   const f = summary.fidelity;
   return (
@@ -237,7 +242,9 @@ function Closing({ summary }: { readonly summary: ClosingSummary }): React.JSX.E
             ))}
           </ol>
         )}
-        <div className="closing__hint">Restart the back office for another night (`npm run night -- --seed N`).</div>
+        <div className="closing__hint">
+          {nextNightIn !== null ? `Booth mode: a new night opens in ${nextNightIn}s.` : "Restart the back office for another night (npm run night -- --seed N), or add ?booth=1 to let it run itself."}
+        </div>
       </div>
     </div>
   );

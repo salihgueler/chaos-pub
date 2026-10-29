@@ -17,9 +17,11 @@ function chalk(text: string, drunk: boolean): string {
  * DOM text over the boards' geometry, so it stays crisp and readable.
  */
 export function Chalkboards(): React.JSX.Element {
-  const snapshot = usePub((s) => s.snapshot);
-  const happy = snapshot?.happyHour.active ?? false;
-  const drunk = (snapshot?.bartender.bac ?? 0) >= 90;
+  // Select only what the boards show. Subscribing to the whole snapshot re-rendered this
+  // component (and drei's per-Html React roots) at 10 Hz, and the menu's root never
+  // reached its first commit; that was the milestone 4 "never mounts" gap.
+  const happy = usePub((s) => s.snapshot?.happyHour.active ?? false);
+  const drunk = usePub((s) => (s.snapshot?.bartender.bac ?? 0) >= 90);
   const halfW = ROOM.width / 2;
   const halfD = ROOM.depth / 2;
   const price = (d: Drink): string => {
@@ -34,9 +36,13 @@ export function Chalkboards(): React.JSX.Element {
       <group position={[-2.05, 2.1, -halfD + 0.14]}>
       <Html transform distanceFactor={1.9} zIndexRange={[4, 0]} style={{ pointerEvents: "none" }}>
         <div className={`chalk chalk--menu ${happy ? "chalk--happy" : ""}`}>
-          {/* KNOWN GAP (milestone 5): this Html never mounts in the DOM while the notice next to it does; same props, same code path, no console error. Prices show on the notice during happy hour and in the Water tooltip meanwhile. */}
           <div className="chalk__title">{chalk("ALES...", drunk)}</div>
-          <pre className="chalk__list">{(["beer", "wine", "cola", "water"] as const).map((d) => `${chalk(NAMES[d], drunk).padEnd(10)} ${price(d)}`).join("\n")}</pre>
+          {(["beer", "wine", "cola", "water"] as const).map((d) => (
+            <div key={d} className="chalk__row">
+              <span>{chalk(NAMES[d], drunk)}</span>
+              <span className={happy && (d === "beer" || d === "wine") ? "chalk__price chalk__price--cut" : "chalk__price"}>{price(d)}</span>
+            </div>
+          ))}
         </div>
       </Html>
       </group>

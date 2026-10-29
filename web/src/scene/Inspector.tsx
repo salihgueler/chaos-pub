@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Html } from "@react-three/drei";
 import type { AlarmState } from "@chaos-pub/shared";
 import { PALETTE, ROOM } from "./theme";
@@ -6,7 +7,7 @@ import { PALETTE, ROOM } from "./theme";
  * PRD 6.8: the health inspector in the corner. Mood is the CloudWatch alarm state:
  * OK reads a paper on a stool by the door; ALARM stands with a clipboard.
  */
-export function Inspector({ alarm, reason }: { readonly alarm: AlarmState; readonly reason: string }): React.JSX.Element {
+function InspectorInner({ alarm, reason }: { readonly alarm: AlarmState; readonly reason: string }): React.JSX.Element {
   const alarmed = alarm === "ALARM";
   const x = ROOM.width / 2 - 0.7;
   const z = 1.9;
@@ -41,6 +42,8 @@ export function Inspector({ alarm, reason }: { readonly alarm: AlarmState; reado
     </group>
   );
 }
+
+export const Inspector = memo(InspectorInner);
 
 /** Two small pink-and-amber lamps on the right wall (PRD section 3); the lights for them already exist in PubScene. */
 export function WallLamps(): React.JSX.Element {

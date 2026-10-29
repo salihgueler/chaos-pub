@@ -30,6 +30,8 @@ Other commands:
 | `npm run bootstrap` | create the resources and exit |
 | `npm run night -- --seed 42` | a reproducible night: same patrons, same arrivals, same orders |
 | `PUB_NIGHT_SECONDS=90 npm run dev` | a shorter night (default 240 seconds) |
+| open `http://127.0.0.1:5173/?booth=1` | booth mode: the bartender plays itself and a new night starts 15 s after closing; `PUB_BOOTH=1` on the server does the same without the query |
+| `./node_modules/.bin/impeccable detect http://127.0.0.1:5173/` | the HUD audit the PRD requires; 0 findings on the live game |
 | `npm test` | unit tests plus integration tests that start their own emulator on a free port |
 | `npm run typecheck` | strict TypeScript across all three packages |
 
@@ -53,13 +55,13 @@ The browser never talks to AWS. The back office reads the emulator's `config`, `
 4. Happy hour, polaroid wall, inspector and metrics, closing screen, fidelity report. **Done.**
 5. Polish: fun beats, sound, reduced motion, impeccable clean, booth mode.
 
-![Milestone 4: closing time](docs/milestone-4-closing.png)
+![Booth mode, night in full swing](docs/milestone-5-booth.png)
 
 ## Playing
 
 Space takes the next order (a ticket lands on the bar with a ring that drains over the 8-second visibility timeout). Enter, or clicking the patron, pours and serves it: the tab is charged with an idempotency condition, a receipt is written to S3, the message is deleted. Click a patron holding a gold bill to settle. W drinks water. Five stools, 12 to 14 patrons a night, 4 real minutes.
 
-Every 25 seconds or so a patron offers you one for yourself; answer with 1 to 4 (beer, wine, cola, water), and you cannot refuse. Tipsy (BAC 30) pours slower and sometimes picks the wrong drink, which the patron refuses, so the order comes back after the 8-second timeout. Drunk (60) drops glasses (£2.00 breakage, a spill on the floor) and sometimes forgets to delete a served order; when it comes back the tab's idempotency condition refuses the second charge. Wasted (85) is an 8-second slump: nothing gets served, patrons stack up. Water is always -20. H rings happy hour once a night: a free round for everyone through EventBridge and half-price ales and wine for a pub hour. The picture wall on the right shows the newest receipts from S3; click one to read it. At 02:00 the closing screen shows the score and how many of the ten emulator behaviours matched AWS.
+Every 25 seconds or so a patron offers you one for yourself; answer with 1 to 4 (beer, wine, cola, water), and you cannot refuse. Tipsy (BAC 30) pours slower and sometimes picks the wrong drink, which the patron refuses, so the order comes back after the 8-second timeout. Drunk (60) drops glasses (£2.00 breakage, a spill on the floor) and sometimes forgets to delete a served order; when it comes back the tab's idempotency condition refuses the second charge. Wasted (85) is an 8-second slump: nothing gets served, patrons stack up. Water is always -20. H rings happy hour once a night: a free round for everyone through EventBridge and half-price ales and wine for a pub hour. The picture wall on the right shows the newest receipts from S3; click one to read it. At 02:00 the closing screen shows the score and how many of the ten emulator behaviours matched AWS. M turns sound on (clinks, a pour, a glass breaking, the happy hour bell; all synthesised, off by default). Reduced motion turns off the lamp sway, the camera tilt and the bartender's wobble.
 
 ## What the emulator cannot do here (build 1.0.54)
 

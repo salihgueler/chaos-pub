@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { ClientMessage, ServerMessage } from "@chaos-pub/shared";
 import { usePub } from "./store";
 
@@ -24,7 +24,10 @@ export function useBackOffice(): (message: ClientMessage) => void {
       const ws = new WebSocket(`${proto}://${window.location.host}/ws`);
       socket.current = ws;
       setConnection("connecting");
-      ws.onopen = () => setConnection("open");
+      ws.onopen = () => {
+        setConnection("open");
+        if (usePub.getState().booth) ws.send(JSON.stringify({ type: "booth", on: true }));
+      };
       ws.onmessage = (ev: MessageEvent<string>) => {
         let parsed: unknown;
         try {
@@ -47,10 +50,10 @@ export function useBackOffice(): (message: ClientMessage) => void {
     };
   }, [apply, setConnection]);
 
-  return (message) => {
+  return useCallback((message: ClientMessage) => {
     const ws = socket.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (message.type === "echo") lastEchoSentAt.current = Date.now();
     ws.send(JSON.stringify(message));
-  };
+  }, []);
 }

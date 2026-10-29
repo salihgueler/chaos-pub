@@ -167,6 +167,8 @@ export interface Snapshot {
   readonly cloudwatch: CloudWatchView;
   readonly closing: ClosingSummary | null;
   readonly nightOver: boolean;
+  /** PRD 6.12: autopilot bartender and a new night 15 s after closing. */
+  readonly booth: { readonly on: boolean; readonly nextNightIn: number | null };
   readonly metrics: {
     readonly drinksServed: number;
     readonly redeliveries: number;
@@ -236,7 +238,8 @@ export type ClientMessage =
   | { readonly type: "settle"; readonly patronId: string }
   | { readonly type: "answerOffer"; readonly drink: Drink }
   | { readonly type: "drinkWater" }
-  | { readonly type: "happyHour" };
+  | { readonly type: "happyHour" }
+  | { readonly type: "booth"; readonly on: boolean };
 
 export function bandFor(bac: number): BacBand {
   if (bac >= 85) return "wasted";
@@ -255,6 +258,7 @@ export function isClientMessage(value: unknown): value is ClientMessage {
     t === "settle" ||
     t === "answerOffer" ||
     t === "drinkWater" ||
-    t === "happyHour"
+    t === "happyHour" ||
+    t === "booth"
   );
 }

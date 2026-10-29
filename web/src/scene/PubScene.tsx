@@ -1,4 +1,6 @@
+import { useCallback } from "react";
 import { Canvas } from "@react-three/fiber";
+import { Html } from "@react-three/drei";
 import type { ClientMessage, PatronState } from "@chaos-pub/shared";
 import { Room } from "./Room";
 import { Bar } from "./Bar";
@@ -29,10 +31,13 @@ export function PubScene({ send }: Props): React.JSX.Element {
   const snapshot = usePub((s) => s.snapshot);
 
   // Clicking a patron: serve them if the ticket is theirs, settle if they hold a bill (PRD 6.4).
-  const onPatronClick = (p: PatronState): void => {
-    if (p.wantsToPay) send({ type: "settle", patronId: p.id });
-    else send({ type: "serve", patronId: p.id });
-  };
+  const onPatronClick = useCallback(
+    (p: PatronState): void => {
+      if (p.wantsToPay) send({ type: "settle", patronId: p.id });
+      else send({ type: "serve", patronId: p.id });
+    },
+    [send],
+  );
 
   return (
     <Canvas
@@ -42,6 +47,12 @@ export function PubScene({ send }: Props): React.JSX.Element {
       onCreated={({ camera }) => (DEBUG_TOPDOWN ? camera.lookAt(0, 0, 0) : camera.lookAt(...ROOM.camera.lookAt))}
       style={{ position: "absolute", inset: 0, background: "#120c08" }}
     >
+      {/* Workaround, drei 10.7.9 with React 19.3: the FIRST <Html> mounted in a Canvas never commits
+          its React root (reproduced in src/dev/HtmlProbe.tsx with no store involved), so an empty one
+          goes first. Remove when a drei upgrade makes the probe show every element. */}
+      <Html style={{ display: "none" }}>
+        <span aria-hidden="true" />
+      </Html>
       {/* Dim cool fill from the ceiling; the pendant is the warm key light. */}
       <hemisphereLight args={["#6d8a8f", "#1a110c", 0.55]} />
       {/* Soft warm fill from the two small right-wall lamps the PRD describes; geometry comes in milestone 4. */}

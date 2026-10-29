@@ -28,6 +28,10 @@ export function App(): React.JSX.Element {
         case "H":
           send({ type: "happyHour" });
           return;
+        case "m":
+        case "M":
+          usePub.getState().toggleMute();
+          return;
         case "1":
           if (snap?.offer) send({ type: "answerOffer", drink: "beer" });
           return;

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Html } from "@react-three/drei";
 import type { ReceiptFrame } from "@chaos-pub/shared";
 import { DrinkGlyph } from "./Patron";
@@ -15,7 +15,7 @@ const GAP = 0.12;
  * receipts from S3. A corrected receipt (two S3 versions) shows a little tear. Clicking
  * a frame fetches the object through the back office (same origin) and shows it large.
  */
-export function PolaroidWall({ frames }: { readonly frames: readonly ReceiptFrame[] }): React.JSX.Element {
+function PolaroidWallInner({ frames }: { readonly frames: readonly ReceiptFrame[] }): React.JSX.Element {
   const [open, setOpen] = useState<{ frame: ReceiptFrame; text: string; presigned: string } | null>(null);
   const halfW = ROOM.width / 2;
   const wallX = halfW - 0.06;
@@ -89,3 +89,6 @@ export function PolaroidWall({ frames }: { readonly frames: readonly ReceiptFram
     </group>
   );
 }
+
+/** Re-render only when the frames actually change (keys and corrected flags), not on every 10 Hz snapshot. */
+export const PolaroidWall = memo(PolaroidWallInner, (a, b) => a.frames.length === b.frames.length && a.frames.every((f, i) => f.key === b.frames[i]?.key && f.corrected === b.frames[i]?.corrected));

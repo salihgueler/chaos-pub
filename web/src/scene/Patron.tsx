@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Html } from "@react-three/drei";
 import type { Drink, PatronState } from "@chaos-pub/shared";
 import { seatPosition } from "./layout";
@@ -47,7 +48,7 @@ interface Props {
 const HAT_HEIGHT = { flatcap: 0.05, beanie: 0.1, none: 0 } as const;
 
 /** Capsule body, sphere head, coat colour and hat; posture is the mood (PRD section 3). */
-export function Patron({ patron, onClick }: Props): React.JSX.Element {
+function PatronInner({ patron, onClick }: Props): React.JSX.Element {
   const [x, , z] = seatPosition(patron.seat);
   const facing = Math.atan2(-x, -z) + Math.PI; // face the centre of the horseshoe
   const leaning = patron.mood === "content";
@@ -115,3 +116,16 @@ export function Patron({ patron, onClick }: Props): React.JSX.Element {
   );
 }
 
+
+export const Patron = memo(
+  PatronInner,
+  (a, b) =>
+    a.onClick === b.onClick &&
+    a.patron.id === b.patron.id &&
+    a.patron.mood === b.patron.mood &&
+    a.patron.wantsToPay === b.patron.wantsToPay &&
+    a.patron.owed === b.patron.owed &&
+    a.patron.bubble?.drink === b.patron.bubble?.drink &&
+    a.patron.bubble?.orderNo === b.patron.bubble?.orderNo &&
+    a.patron.bubble?.red === b.patron.bubble?.red,
+);

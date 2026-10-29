@@ -678,6 +678,8 @@ export class Game {
       cloudwatch: this.cloudwatch,
       closing: this.closing,
       nightOver: this.nightOver(),
+      booth: { on: false, nextNightIn: null }, // the server overlays the real value
+
       metrics: { ...this.metrics },
     };
   }
