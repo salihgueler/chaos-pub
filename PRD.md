@@ -1,0 +1,281 @@
+# Chaos Pub: PRD
+
+Version 0.3, 2026-10-28. Owner: Salih. Status: final for v1; all three grill-me rounds folded in. Decisions log in section 12.
+
+## 1. What this is
+
+Chaos Pub is a small 3D game that runs entirely on a laptop against the AWS Emulator. The player is the bartender of a dark-wood London ale house. Patrons sit at the bar and order drinks; every order is a message on an SQS FIFO queue, every tab is a DynamoDB item, every receipt is an S3 object, happy hour arrives through EventBridge, and the night's numbers go to CloudWatch. The bartender gets drunk over the evening and starts dropping glasses, which is how the game teaches visibility timeouts, redelivery, idempotent writes and dead-letter queues without saying any of those words out loud.
+
+Two audiences. Developers at a booth or in a workshop, who see real AWS API calls behind a joke. The emulator team, who get a sustained, mixed-service workload with known-correct expected behaviour, so every divergence is a bug report with a repro.
+
+## 2. Goals and non-goals
+
+Goals
+
+- Playable in under two minutes from `git clone`: start the emulator, `npm install`, `npm run dev`, open the browser.
+- Every game mechanic maps to one AWS behaviour the player can see happening (section 6).
+- Runs with no AWS account, no network, no Docker. The emulator binary is the only dependency outside npm.
+- Verified against emulator build `1.0.54-prod.20261026`; records the build it ran on in the HUD.
+- Fun first. If a mechanic is correct but not funny, cut it.
+
+Non-goals
+
+- Deploying to real AWS. The code uses the standard SDK and would work, but nothing in v1 targets it.
+- Multiplayer, persistence between sessions, accounts, leaderboards beyond the current night.
+- Lambda, SNS, Kinesis. Not implemented or not delivering on the current build; using them turns the game into a bug report.
+- Photoreal rendering or imported 3D models. Everything is procedural geometry.
+
+## 3. Inspiration and look
+
+Reference photo: The Grapes ale house (attached to the brief). What we take from it:
+
+- A curved mahogany bar front with a brass rail, the bartender inside the horseshoe, four to six round stools with dark green cushions on the outside.
+- One large stained-glass pendant lamp over the bar (amber, green, red, cream panes) as the main warm light; two smaller pink-and-amber ones on the right wall.
+- Dark wood panelling to shoulder height, deep teal plank ceiling, brass taps, a mirrored back bar with bottles.
+- A chalkboard on the left headed "ALES..." that becomes the live menu and prices; a second chalkboard on the back wall that becomes the happy hour notice.
+- A gallery of framed pictures on the right wall. In the game these frames are the polaroid wall: each frame shows the latest receipt from S3.
+- A gilt-lettered fascia over the bar. Ours reads "CHAOS PUB", "FIFO ALE", "TAB HOUSE".
+
+Camera is fixed, third person from the bartender's side: it sits behind and above the bartender's shoulder inside the horseshoe, looking out over the bar at the stools. The bartender stays in frame from behind so the sway, the drop and the slump are visible. The photo's elements are mirrored to the inside view: pendant lamp top-centre, taps in the foreground, chalkboard menu on the left, picture wall (polaroids) on the right. No orbit or zoom in v1. Reduced motion disables the drunk tilt and lamp sway.
+
+Rendering: three.js through React Three Fiber. Low-poly geometry, flat colours, no textures. Glasses are small cylinders tinted by drink. Spills are flat dark discs that fade.
+
+Palette and light
+
+- Mahogany bar `#4a2a1c` with a brass rail `#b8893a`; wood panelling `#3b2316`; teal plank ceiling `#1f4a4a`; dark green stool cushions `#2f4a2e`; cream wall above the panelling `#d9cbb0`.
+- Two lights only: one warm point light from the pendant (amber, a 2800 K feel) and a dim cool fill from the ceiling. Soft shadows on the bar top only.
+- The pendant is a cone of six coloured panes (amber, green, red, cream, amber, green) built from thin boxes with emissive material, so the stained glass reads without a texture.
+
+People
+
+- Capsule bodies 1.1 m tall on stools, sphere heads, no faces.
+- Patrons get one of eight flat coat colours and one of three hat shapes (flat cap, beanie, none) so they are tellable apart, plus a floating name tag in the HUD style.
+- Mood is posture: upright (waiting), leaning on the bar (content), two angled cylinders across the chest as crossed arms (impatient), standing (leaving).
+- The bartender wears a white shirt, black waistcoat and a towel on the shoulder (a small flat box). Drunkenness is a slow sine sway of the whole bartender group that grows with BAC; the camera tilts up to 4 degrees at BAC 100.
+
+Speech bubbles and tickets
+
+- drei `Html` overlays anchored to heads: a rounded bubble, white on dark, with the drink glyph (four simple SVGs: pint, wine glass, bottle, tumbler) and the order number. The border turns red when patience runs out; a small bill glyph means they want to pay.
+- The in-flight ticket on the bar is a cream card with the drink glyph and a thin ring that drains over the 8-second visibility timeout. This ring is the most important visual in the game: it is the visibility timeout made visible.
+- A redelivered ticket slides in from the left with an "again?" label.
+
+Composition from the bartender's side
+
+- The horseshoe opens toward the camera; the five stools sit along the far curve left to right, so all five patrons are in frame at once.
+- Taps and the till sit on the near counter edge at the bottom of the frame.
+- Chalkboard menu on the left wall; happy hour board on the back wall above the mirror and bottles; polaroid wall on the right with 8 frames in two rows; pendant centred above the bar; two small lamps on the right.
+- The fascia reads "CHAOS PUB", "FIFO ALE", "TAB HOUSE" in gilt over the back bar, facing the camera.
+- One fixed composition, tuned like a photo.
+
+Typography in the HUD: Amazon Ember, with a system sans-serif fallback, 14 px minimum. Chalkboard text uses a chalk-style web font or Ember in off-white with reduced opacity.
+
+## 4. Architecture
+
+Two processes in one repo, started together by `npm run dev`.
+
+Back office (`server/`): Node 22, TypeScript strict, AWS SDK for JavaScript v3. Owns every AWS call, the simulation clock, the bartender's state and the patron generator. Reads the emulator's own files from `~/.aws/emulator/<port>/` (`config`, `emulator_credentials`, `ca.pem`), builds one HTTPS agent trusting that CA, and never disables TLS verification. Exposes one WebSocket for the scene state and player actions, and one `GET /health`.
+
+Front of house (`web/`): React, Vite, TypeScript strict, React Three Fiber, drei for helpers, zustand for the scene store. Renders what the back office sends; sends player actions back. Holds no AWS credentials and makes no AWS calls.
+
+Why the split: the browser would need the self-signed CA installed and credentials in page memory to call the emulator directly. The back office is also the honest shape of a real system, where the game server, not the client, talks to the queue.
+
+Bootstrap (`server/src/bootstrap.ts`): on start, creates every AWS resource in section 5 if it does not exist, in order, and waits for the DynamoDB table to be `ACTIVE`. Idempotent; safe to run twice. Logs each resource and ARN. Also runs standalone as `npm run bootstrap`.
+
+Configuration: `EMULATOR_PORT` (default 9297), `EMULATOR_HOME` (default `~/.aws/emulator/<port>`), `PUB_SEED` for a reproducible night. Nothing else.
+
+## 5. AWS resources (all created by bootstrap)
+
+| Resource | Name | Purpose | Settings |
+|---|---|---|---|
+| SQS FIFO queue | `chaos-pub-orders.fifo` | every drink order | `FifoQueue=true`, `ContentBasedDeduplication=true`, `VisibilityTimeout=8`, `ReceiveMessageWaitTimeSeconds=5`, redrive to the DLQ with `maxReceiveCount=3` |
+| SQS FIFO queue | `chaos-pub-walkouts.fifo` | dead-letter queue: orders that failed three times, the patron walked out | FIFO, no redrive |
+| DynamoDB table | `chaos-pub-tabs` | one item per patron: name, seat, drinks served, amount owed, status | key `patronId` (S), on-demand, no index (Query on an index is not implemented on this build) |
+| S3 bucket | `chaos-pub-receipts` | one object per served drink under `receipts/<patronId>/<n>.txt`, metadata `drink`, `price`, `servedAt`, `bartenderBac` | versioning enabled |
+| EventBridge bus | `chaos-pub` | happy hour and last call events | default settings |
+| EventBridge rule | `chaos-pub-happy-hour` | pattern `{"source":["chaos-pub"],"detail-type":["HappyHour"]}` | target: the orders queue with `MessageGroupId` set from `detail.patronId` through an input transformer; fallback target `chaos-pub-announcements` (standard queue) fanned out by the back office (D6) |
+| CloudWatch metrics | namespace `ChaosPub` | `DrinksServed`, `Redeliveries`, `Spills`, `Walkouts`, `BartenderBAC`, `TabsSettled` | `PutMetricData` every 5 seconds and on each event |
+| CloudWatch alarm | `chaos-pub-too-many-walkouts` | `Walkouts` sum over 60 s above 3 | state shown in the HUD as the health inspector's mood |
+
+Not used on purpose: `PurgeQueue` (not implemented; closing time drains the queue by receive-and-delete), SNS, Lambda, Kinesis, DynamoDB TTL, S3 Range reads.
+
+## 6. Gameplay
+
+### 6.1 The night
+
+A night lasts 4 real minutes, shown as 18:00 to 02:00 on a clock over the bar (30 seconds per pub hour). Five stools. 12 to 14 patrons arrive over the night on a Poisson schedule peaking around "22:00" (the 2-minute mark); nobody new arrives after "01:00", so the last half minute is settling tabs. The night ends at "02:00" with a closing routine. The score is the till (sum of settled tabs) minus breakages, with a bonus for zero walkouts. Night length is a setting; 4 minutes is the default.
+
+### 6.2 Patrons
+
+Each patron has a name, a seat, a favourite drink and a patience value. The 14 names are fixed: Maggie, Des, Priya, Len, Ade, Florence, Tariq, Bea, Gordon, Ivy, Kwame, Sheila, Ronnie, Nell. Favourite drinks are weighted beer 50, wine 25, cola 20, water 5, with a 30 percent chance per order to deviate from the favourite. Patience is 12 to 20 seconds. On arrival the back office writes their tab item (`status=OPEN`, `owed=0`). They order on a timer: each order is `SendMessage` to the FIFO queue with `MessageGroupId=<patronId>` and body `{patronId, drink, orderNo}`. A patron with an unserved order shows a speech bubble; after `patience` seconds without service the bubble turns red. If their order is received and not deleted three times (24 seconds at the 8-second visibility timeout) it lands in the DLQ and they stand up and leave without paying (`status=WALKED_OUT`, their tab is lost). The walkout is the DLQ event itself, not a separate timer.
+
+About every 25 seconds a seated patron offers the bartender "one for yourself" (roughly 9 offers a night); see 6.4.
+
+When a patron has had their fill (2 to 3 drinks) they ask for the bill. The player clicks them to settle: the back office reads the tab, writes `status=SETTLED` with a conditional expression on `status=OPEN`, adds the amount to the till, and the patron leaves happy. With 12 to 14 patrons on five stools, seats turn over about every 70 seconds.
+
+### 6.3 Drinks and prices
+
+| Drink | Price | Effect on the bartender when they drink it |
+|---|---|---|
+| Beer | 5.50 | BAC +15 |
+| Red wine | 7.00 | BAC +25 |
+| Cola | 3.00 | BAC +0 |
+| Water | 0.00 | BAC -20 |
+
+Prices live on the chalkboard and in the back office, shown in pounds. Breakage costs 2.00 per dropped glass. Happy hour halves beer and wine for 30 seconds.
+
+### 6.4 The bartender (the player)
+
+Actions, each with a keyboard shortcut and a labelled HUD button; patrons and bills are also clickable in the scene. No drag, no pointer lock.
+
+| Action | Key | What happens |
+|---|---|---|
+| Take order | Space | `ReceiveMessage` (long poll, max 1). The order appears on the bar as a ticket. The message is now in flight; the visibility timer (8 s) starts and is drawn as a thin ring around the ticket. |
+| Pour and serve | Enter, or click the patron | The bartender walks to the tap or bottle, pours (1 to 3 s depending on BAC), carries the glass to the patron. On arrival: `UpdateItem` on the tab with `ADD owed :price, drinks :one` and a condition that `lastReceipt <> :receiptHandle` (idempotency), then `PutObject` receipt, then `DeleteMessage`. |
+| Settle a tab | Click a patron holding a bill | Conditional `status=OPEN` to `SETTLED`, till increases. |
+| Answer "one for yourself" | 1 beer, 2 wine, 3 cola, 4 water | Only available while an offer is open. The bartender cannot pour themselves a beer or wine unprompted; temptation always arrives from a patron, and the offer cannot be refused. |
+| Drink water | W | Always available, no patron needed, costs 2 seconds of serving time. |
+| Ring happy hour | H | Once per night; see 6.6. |
+| Mute | M | Sound toggle; muted by default. |
+
+The core loop is two keys (Space, Enter) so a booth visitor gets it in ten seconds.
+
+BAC decays by 1 point every 4 seconds on its own (60 over the night). Accepting beer on every offer lands around 75 (drunk) by midnight; wasted needs wine as well. Tuned so a greedy player reaches the funny bands but has to work a little for the last one.
+
+### 6.5 Drunkenness and chaos
+
+BAC is 0 to 100 and drives the fun. Each band adds effects; they stack.
+
+| BAC | Band | What happens | AWS behaviour it exposes |
+|---|---|---|---|
+| 0 to 29 | Sober | pours fast, steady walk | baseline |
+| 30 to 59 | Tipsy | pour takes longer, bartender sways; 10 percent chance per serve to pick the wrong drink. Wrong drink: patron refuses, glass goes back, order is not deleted and becomes visible again after the timeout | visibility timeout and redelivery; the ticket ring runs out and the same ticket pops back onto the bar |
+| 60 to 84 | Drunk | 25 percent chance per serve to drop the glass (breakage 2.00, spill disc on the floor, serve fails, message not deleted). 15 percent chance to serve the drink but forget to delete the message, so it is redelivered and the bartender tries to charge twice. The second `UpdateItem` fails on the idempotency condition and the HUD shows "tab protected" | redelivery after a successful side effect; `ConditionalCheckFailedException` as the thing that saved the patron from double billing |
+| 85 to 100 | Wasted | bartender slumps on the bar for 8 seconds, cannot act; stools fill, speech bubbles go red; orders exceed `maxReceiveCount` and land in the DLQ, patrons walk out. On coming round BAC drops to 70 and the bartender hiccups the queue depth aloud | dead-letter queue, `ApproximateNumberOfMessages` climbing, the alarm firing |
+
+Scripted fun beats, six in v1, each firing at most once per night and only in its band so they stay funny:
+
+1. Beer poured into a wine glass, served with full confidence; the patron drinks it anyway (tipsy).
+2. Settling a tab that is already settled (second click); the condition fails and the bartender shrugs (any band).
+3. The pendant lamp sways above BAC 70.
+4. The chalkboard misspells itself above BAC 90.
+5. Drinking water makes the bartender straighten up with a sigh and the camera un-tilts.
+6. Waking from a slump, the bartender reads the queue depth as a hiccup ("...seven orders?").
+
+Cut from v1: anything involving the inspector speaking.
+
+### 6.6 Happy hour
+
+Once per night the player rings the bell. The back office calls `PutEvents` on the `chaos-pub` bus once per seated patron with `detail-type=HappyHour` and `patronId` in `detail`. The rule's input transformer sets the FIFO `MessageGroupId` from `detail.patronId`, so each patron's free round arrives in their own group. If the transformer does not work on the emulator, the fallback kept in the code is one event to a standard `chaos-pub-announcements` queue which the back office fans out to the FIFO queue itself; the HUD names which path ran. The chalkboard flips to half price for 30 seconds; patrons cheer. This is the only cross-service delivery that works on the current build, so it is the one moment where the queue fills without the player or a patron sending anything, and whether input transformers work on a FIFO target is itself a finding.
+
+### 6.7 Polaroid wall
+
+Every receipt object becomes a frame on the right wall. The wall shows the newest 8 receipts by `ListObjectsV2` on the `receipts/` prefix, rendering patron, drink, price and the bartender's BAC at the time as a shaky handwritten line. Clicking a frame fetches the object with a presigned GET (generated by the back office, fetched by the browser; the emulator serves it) and shows it large. Because versioning is on, a corrected receipt (after a wrong-drink refund) keeps its first version, and the frame shows "corrected" with a little tear.
+
+### 6.8 Metrics and the inspector
+
+A small figure in the corner is the health inspector, whose mood is the CloudWatch alarm state: `OK` reading a paper, `ALARM` standing up with a clipboard. `GetMetricStatistics` fills a tiny chart in the HUD with drinks served and redeliveries per minute. Everything on the scoreboard comes from CloudWatch, not from an in-memory counter, so a divergence between the two is itself a finding.
+
+### 6.9 Closing time
+
+At 02:00: remaining orders are drained by receive-and-delete (no `PurgeQueue` on this build; the HUD says so), open tabs are settled or marked walkouts, the till is announced, the walkouts queue depth is read and shown as "left without paying", and the night's receipts are counted from S3. The bartender locks up. The closing screen shows the score and one line about the emulator ("Ran on AWS Emulator 1.0.54: 9 of 10 behaviours matched AWS") with a small "details" toggle that expands to the list in section 8. Nothing about fidelity appears during play.
+
+### 6.10 Sound
+
+A handful of clips: glass clink, pour, glass break, cheer for happy hour, bell. Muted by default, one toggle (M). Reduced motion does not affect sound.
+
+### 6.11 HUD layout
+
+Everything is DOM over the canvas, audited with `impeccable detect`. Ember, 14 px minimum.
+
+- Top-left: the clock (18:00 to 02:00) and the till in pounds.
+- Top-right: emulator build and port in small type.
+- Bottom-centre: the action bar with the seven labelled buttons and their keys.
+- Left edge: a vertical BAC meter with the four band labels.
+- Right edge: the metrics strip (drinks served, redeliveries, walkouts, read from CloudWatch) and the inspector's mood icon.
+- Offers from patrons appear as a card above the action bar with the four drink buttons; no modal, play continues behind it.
+
+### 6.12 Booth mode
+
+`?booth=1` makes the bartender autopilot (take, serve, accept every offer) and restarts a new night 15 seconds after the closing screen, so a laptop on a table runs itself all day. Nothing else changes. Milestone 5.
+
+## 7. Technical requirements
+
+- TypeScript strict in both packages; no `any`, no `@ts-ignore`.
+- Exact pinned dependency versions and a committed lockfile.
+- Frontend: React, Vite, `three`, `@react-three/fiber`, `@react-three/drei`, `zustand`. Load the frontend-design skill and the Vercel React best-practices skill when available; audit the HUD (the DOM part) with `impeccable detect` until clean. The canvas itself is outside impeccable's reach.
+- Backend: Node 22, `@aws-sdk/client-sqs`, `client-dynamodb`, `client-s3`, `client-eventbridge`, `client-cloudwatch`, `s3-request-presigner`, `ws`. One HTTPS agent built from `ca.pem`; credentials and region from the emulator's `config` and `emulator_credentials` through `fromIni`.
+- Tests: Vitest. Unit tests for the simulation (BAC bands, patron patience, scoring, arrival curve) with no AWS. Integration tests start an emulator on `-p 0` in `beforeAll`, run bootstrap, and assert the ten behaviours in section 8 directly. `npm test` runs both and is the gate before every commit; no CI in v1.
+- Performance: 60 fps on an M-series Mac at 1440p with five seated patrons and 14 over the night; the back office polls the queue with one long-poll loop, not a timer. Server-authoritative state snapshots over WebSocket at 10 Hz plus discrete events; `PutMetricData` batched every 5 seconds.
+- Accessibility: every player action has a keyboard shortcut and a visible label; the HUD respects reduced motion by disabling the lamp sway and camera tilt; colour is never the only signal (speech bubbles also change icon).
+- Repo: `chaos-pub/` with `web/`, `server/`, `shared/` (types for the WebSocket protocol), root `package.json` with workspaces, `README.md` with the two-minute start.
+- First run, as the README states it, after the emulator is installed: `aws-emulator` in one terminal; `npm install` and `npm run dev` in the repo. `npm run dev` runs bootstrap, starts the back office and opens the browser at `http://localhost:5173`. If the emulator is not running, the back office prints the install line from the AWS Emulator skill and exits with a clear message; it does not retry. `npm run night -- --seed 42` for a reproducible night. `npm test` for the gate. The sequence mirrors the skill's start sequence on purpose.
+
+## 8. Emulator fidelity report
+
+The game keeps a list of expectations and ticks or crosses them during play, shown on the closing screen and written to `fidelity-report.json`:
+
+1. FIFO order preserved within a `MessageGroupId`.
+2. Groups interleave: a stuck patron never blocks another patron's order. (Unverified on 1.0.54 before this project.)
+3. A received, undeleted message reappears after `VisibilityTimeout`, and the rest of its group waits until then. (Group blocking unverified.)
+4. Content-based deduplication drops an identical order sent twice within the window. (Unverified.)
+5. The fourth receive of the same message goes to the DLQ at `maxReceiveCount=3`.
+6. `UpdateItem` with a failing condition returns `ConditionalCheckFailedException` and changes nothing.
+7. EventBridge rule delivers `PutEvents` to the FIFO target.
+8. S3 versioning keeps the previous receipt after an overwrite; presigned GET resolves.
+9. CloudWatch `GetMetricStatistics` returns what `PutMetricData` sent; the alarm transitions to `ALARM` above the threshold. (Alarm evaluation unverified.)
+10. `PurgeQueue` returns `NotImplemented` (expected on this build; the game treats it as known).
+
+Items 2, 3, 4 and 9 are the new knowledge this project produces for the emulator team.
+
+## 9. Milestones
+
+1. Skeleton (day 1): repo, workspaces, bootstrap creates all resources against a running emulator, WebSocket echo, empty bar scene with lamp and counter.
+2. Core loop (day 2): patrons arrive and order, take and serve work end to end, tabs update, receipts land, settle and leave. Integration tests 1, 5, 6, 7, 8.
+3. Chaos (day 3): BAC, bands, wrong drink, drop, double-charge protection, wasted slump, DLQ walkouts, water. Integration tests 2, 3, 4.
+4. Happy hour, polaroid wall, inspector and metrics, closing screen, fidelity report (day 4).
+5. Polish (day 5): scripted fun beats, sounds, reduced motion, impeccable clean, README, booth mode (auto-restart a new night after the closing screen).
+
+## 10. Open questions
+
+None. All three grill-me rounds are resolved in section 12. Anything that comes up during the build goes in as a new D-number with its date.
+
+## 11. Out of scope for v1, parked
+
+Sound design beyond a few clinks, a second bartender (multiplayer), importing the real Grapes menu, kitchen orders, the inspector speaking, a Rust embedded variant of the back office (would be a strong follow-up: the same game with the emulator inside the process and no port at all). Booth mode (autopilot bartender, auto-restart) stays in milestone 5.
+
+## 12. Decisions log (grill-me)
+
+Round 1, 2026-10-27:
+
+- D1 Player is the bartender; patrons are autopilot. Booth-mode autopilot bartender later.
+- D2 All AWS calls run in the Node back office; the browser never holds credentials. The one exception is the read-only presigned GET for a polaroid.
+- D3 All 3D assets are procedural three.js geometry.
+- D4 Fixed night, 4 real minutes (18:00 to 02:00), closing screen. Length is a setting.
+- D5 The bartender drinks only when a patron offers "one for yourself" (beer, wine, cola or water; cannot refuse) or by drinking water at any time.
+- D6 Happy hour: `PutEvents` per seated patron, input transformer sets `MessageGroupId`; fallback is an announcements queue fanned out by the back office.
+- D7 Fidelity report is one line on the closing screen with a details toggle, plus `fidelity-report.json`. Not needed for the game; kept for the team and the reveal.
+- D8 Camera is fixed, third person from the bartender's side, behind and above the shoulder.
+- D9 A handful of sounds, muted by default.
+- D10 Code lives at `chaos-pub/` as an npm workspace (`web/`, `server/`, `shared/`), pinned versions, committed lockfile, its own git repo, talks-demo category.
+
+Round 2, 2026-10-27:
+
+- D11 Five stools, 12 to 14 patrons, arrivals peak at the 2-minute mark, none after 01:00, 2 to 3 drinks each.
+- D12 BAC: beer +15, wine +25, cola 0, water -20; decay 1 per 4 s; offers about every 25 s; water costs 2 s.
+- D13 Prices in pounds: beer 5.50, wine 7.00, cola 3.00, water 0.00, breakage 2.00, happy hour halves beer and wine for 30 s.
+- D14 Chaos odds: tipsy 10 percent wrong drink; drunk 25 percent drop, 15 percent forget-to-delete; wasted 8 s slump then BAC 70; walkout is the DLQ at three receives (24 s).
+- D15 Controls: Space take, Enter or click serve, click bill settles, 1 to 4 answer an offer, W water, H happy hour, M mute; all mirrored as HUD buttons.
+- D16 Six scripted fun beats (section 6.5), inspector stays silent.
+- D17 Polaroid click fetches the receipt by presigned GET from the browser.
+- D18 Vitest unit and integration tests are a v1 gate; `npm test` before every commit.
+
+Round 3, 2026-10-28:
+
+- D19 Palette and light as in section 3: mahogany `#4a2a1c`, brass `#b8893a`, panelling `#3b2316`, teal ceiling `#1f4a4a`, green cushions `#2f4a2e`, cream wall `#d9cbb0`; one warm pendant point light plus a cool ceiling fill; six-pane emissive pendant; shadows on the bar top only.
+- D20 People: 1.1 m capsules with sphere heads, eight coat colours, three hat shapes, posture as mood; bartender in white shirt, black waistcoat, shoulder towel; sine sway with BAC and up to 4 degrees of camera tilt.
+- D21 Speech bubbles as drei `Html` with four SVG drink glyphs; cream ticket with a draining visibility ring; redeliveries slide in with "again?".
+- D22 HUD layout as in section 6.11; DOM over canvas, impeccable-audited, Ember 14 px minimum.
+- D23 Fixed composition from inside the horseshoe with all five stools in frame; menu left, happy hour board back, polaroids right, pendant centre, gilt fascia facing the camera.
+- D24 README first run: `aws-emulator`, `npm install`, `npm run dev`; clear exit if the emulator is down; `npm run night -- --seed 42`; `npm test`.
+- D25 Fourteen fixed patron names, favourites weighted beer 50, wine 25, cola 20, water 5, 30 percent deviation, patience 12 to 20 s.
+- D26 Booth mode as `?booth=1`, autopilot bartender, new night 15 s after closing; milestone 5.
