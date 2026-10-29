@@ -64,12 +64,12 @@ export function Room(): React.JSX.Element {
         })}
       </group>
       {/* Chalkboard menu on the left wall, happy hour board on the back wall above the mirror. */}
-      <mesh position={[-half.w + 0.06, 2.0, -1.6]} rotation={[0, Math.PI / 2, 0]}>
-        <boxGeometry args={[1.3, 0.9, 0.03]} />
+      <mesh position={[-2.05, 2.1, -half.d + 0.1]}>
+        <boxGeometry args={[1.15, 0.95, 0.03]} />
         <meshStandardMaterial color={PALETTE.chalkboard} roughness={0.95} />
       </mesh>
-      <mesh position={[0, 2.75, -half.d + 0.12]}>
-        <boxGeometry args={[1.6, 0.4, 0.03]} />
+      <mesh position={[0, 2.62, -half.d + 0.1]}>
+        <boxGeometry args={[1.9, 0.36, 0.03]} />
         <meshStandardMaterial color={PALETTE.chalkboard} roughness={0.95} />
       </mesh>
     </group>

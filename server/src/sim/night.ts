@@ -6,8 +6,9 @@
 import type { Drink, Hat } from "@chaos-pub/shared";
 import { Rng } from "./rng.js";
 
+/** Night length is a setting (D4); PUB_NIGHT_SECONDS overrides the 4-minute default, for booths and tests. */
 export const NIGHT = {
-  realSeconds: 240,
+  realSeconds: Number.parseInt(process.env.PUB_NIGHT_SECONDS ?? "240", 10),
   pubMinutes: 480, // 18:00 to 02:00
   stools: 5,
   patronsMin: 12,

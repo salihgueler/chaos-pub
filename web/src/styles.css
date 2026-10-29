@@ -31,6 +31,7 @@ body,
   position: absolute;
   inset: 0;
   pointer-events: none;
+  z-index: 40; /* above drei Html overlays (capped at 20 via zIndexRange), below nothing */
 }
 
 .hud__panel {
@@ -563,4 +564,365 @@ body,
 
 .offer ~ .toasts {
   bottom: 300px;
+}
+
+
+/* Milestone 4: chalkboards, polaroid wall, inspector, happy hour, closing */
+
+.chalk {
+  font-family: "Amazon Ember", system-ui, sans-serif;
+  color: rgba(240, 232, 214, 0.86);
+  background: transparent;
+  padding: 10px 14px;
+  width: 260px;
+  letter-spacing: 0.02em;
+  text-shadow: 0 0 1px rgba(255, 255, 255, 0.4);
+}
+
+.chalk--menu {
+  font-size: 17px;
+  width: 210px;
+}
+
+.chalk__title {
+  font-size: 22px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  border-bottom: 1px dashed rgba(240, 232, 214, 0.4);
+}
+
+.chalk__list {
+  margin: 0;
+  font: inherit;
+  white-space: pre;
+}
+
+.chalk__row {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+
+.chalk__price--cut {
+  color: #f2a93b;
+  font-weight: 700;
+}
+
+.chalk--notice {
+  width: 400px;
+  text-align: center;
+  font-size: 19px;
+  font-weight: 700;
+  padding: 6px 10px;
+}
+
+.chalk--happy.chalk--notice {
+  color: #f2a93b;
+}
+
+.polaroid {
+  width: 92px;
+  height: 112px;
+  background: #f3ead6;
+  color: #2a1a10;
+  font-family: var(--font);
+  padding: 8px 8px 6px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: relative;
+  transform: rotate(-2deg);
+}
+
+.polaroid__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.polaroid__price {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.polaroid__who {
+  font-size: 15px;
+  font-weight: 700;
+  margin-top: 6px;
+}
+
+.polaroid__line {
+  font-size: 11px;
+  color: #6a5a4a;
+  font-style: italic;
+}
+
+.polaroid--corrected::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  top: 18px;
+  width: 14px;
+  height: 22px;
+  background: #f3ead6;
+  clip-path: polygon(0 0, 100% 30%, 20% 55%, 100% 100%, 0 100%);
+  filter: drop-shadow(-1px 0 0 #b89a7a);
+}
+
+.polaroid__tear {
+  position: absolute;
+  bottom: 4px;
+  right: 6px;
+  font-size: 9px;
+  color: #a0402a;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.receipt-modal {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(18, 12, 8, 0.6);
+  pointer-events: auto;
+}
+
+.receipt-modal__card {
+  background: #f3ead6;
+  color: #2a1a10;
+  padding: 24px 28px;
+  border-radius: 6px;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-family: var(--font);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+.receipt-modal__text {
+  font: 16px/1.5 "Amazon Ember Mono", ui-monospace, monospace;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.receipt-modal__meta {
+  font-size: 13px;
+  color: #5a4a3a;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.receipt-modal__url {
+  word-break: break-all;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+
+.receipt-modal__hint {
+  font-style: italic;
+}
+
+.inspector__state {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--hud-green);
+}
+
+.inspector--alarm .inspector__state {
+  color: var(--hud-red);
+}
+
+.metrics__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--hud-muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-bottom: 6px;
+}
+
+.inspector-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--hud-muted);
+}
+
+.inspector-dot--OK {
+  background: var(--hud-green);
+}
+
+.inspector-dot--ALARM {
+  background: var(--hud-red);
+}
+
+.metrics__cw {
+  color: var(--hud-brass);
+  font-size: 12px;
+}
+
+.metrics__alarm {
+  margin-top: 6px;
+  color: var(--hud-red);
+  font-size: 12px;
+}
+
+.happy {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--hud-amber);
+  color: #1a120c;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 8px 18px;
+  pointer-events: none;
+}
+
+.closing {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: rgba(18, 12, 8, 0.82);
+  pointer-events: auto;
+  overflow: auto;
+  padding: 24px;
+}
+
+.closing__card {
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  border-radius: 14px;
+  padding: 28px 32px;
+  max-width: 720px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.closing__title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.closing__score {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+}
+
+.closing__score-label {
+  color: var(--hud-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 13px;
+}
+
+.closing__score-value {
+  font-size: 44px;
+  font-weight: 700;
+  color: var(--hud-brass);
+  font-variant-numeric: tabular-nums;
+}
+
+.closing__rows {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 18px;
+}
+
+.closing__rows dt {
+  color: var(--hud-muted);
+}
+
+.closing__rows dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.closing__bonus {
+  color: var(--hud-green);
+}
+
+.closing__muted {
+  color: var(--hud-muted);
+  font-size: 13px;
+}
+
+.closing__fidelity {
+  border-top: 1px solid var(--hud-border);
+  padding-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.closing__toggle {
+  font: inherit;
+  color: var(--hud-brass);
+  background: none;
+  border: 1px solid var(--hud-border);
+  border-radius: 6px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.fidelity {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.fidelity__item {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  gap: 2px 10px;
+}
+
+.fidelity__mark {
+  font-weight: 700;
+}
+
+.fidelity__item--matches .fidelity__mark {
+  color: var(--hud-green);
+}
+
+.fidelity__item--differs .fidelity__mark,
+.fidelity__item--not-implemented .fidelity__mark {
+  color: var(--hud-red);
+}
+
+.fidelity__item--unverified .fidelity__mark {
+  color: var(--hud-amber);
+}
+
+.fidelity__verdict {
+  color: var(--hud-muted);
+}
+
+.fidelity__note {
+  grid-column: 2 / -1;
+  color: var(--hud-muted);
+}
+
+.closing__hint {
+  color: var(--hud-muted);
+  font-size: 13px;
 }

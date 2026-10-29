@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { ClientMessage } from "@chaos-pub/shared";
 import { DRINKS, PRICES, type Drink } from "@chaos-pub/shared";
 import { clockLabel, usePub } from "../store";
 import { DrinkGlyph } from "../scene/Patron";
+import type { ClosingSummary } from "@chaos-pub/shared";
 
 const OFFER_KEYS: Readonly<Record<Drink, string>> = { beer: "1", wine: "2", cola: "3", water: "4" };
 
@@ -37,7 +38,8 @@ export function Hud({ send }: Props): React.JSX.Element {
   const slumped = snapshot?.bartender.slumped ?? false;
   const ready = connection === "open" && snapshot !== null && !snapshot.nightOver && !slumped;
   const idle = snapshot?.bartender.action === "idle";
-  const offer = snapshot?.offer ?? null;
+  const offer = snapshot?.closing ? null : (snapshot?.offer ?? null);
+  const closed = snapshot?.closing !== null && snapshot?.closing !== undefined;
   const ticket = snapshot?.ticket ?? null;
   const payer = snapshot?.patrons.find((p) => p.wantsToPay) ?? null;
   const bac = snapshot?.bartender.bac ?? 0;
@@ -83,18 +85,42 @@ export function Hud({ send }: Props): React.JSX.Element {
         <div className="bac__value">{bac}</div>
       </aside>
 
-      <aside className="hud__panel hud__panel--metrics" aria-label="Scoreboard">
+      <aside className="hud__panel hud__panel--metrics" aria-label="Scoreboard, read from CloudWatch">
+        <div className="metrics__title" title="GetMetricStatistics sums over the last minute; the in-memory count is in brackets when it differs">
+          CloudWatch <span className={`inspector-dot inspector-dot--${snapshot?.cloudwatch.alarm ?? "UNKNOWN"}`} aria-label={`inspector ${snapshot?.cloudwatch.alarm ?? "unknown"}`} />
+        </div>
         <dl className="metrics">
-          <dt>served</dt>
-          <dd>{snapshot?.metrics.drinksServed ?? 0}</dd>
-          <dt>again</dt>
-          <dd>{snapshot?.metrics.redeliveries ?? 0}</dd>
-          <dt>walked out</dt>
-          <dd>{snapshot?.metrics.walkouts ?? 0}</dd>
-          <dt>tabs</dt>
-          <dd>{snapshot?.metrics.tabsSettled ?? 0}</dd>
+          {(
+            [
+              ["served", "DrinksServed", snapshot?.metrics.drinksServed ?? 0],
+              ["again", "Redeliveries", snapshot?.metrics.redeliveries ?? 0],
+              ["spills", "Spills", snapshot?.metrics.spills ?? 0],
+              ["walked out", "Walkouts", snapshot?.metrics.walkouts ?? 0],
+              ["tabs", "TabsSettled", snapshot?.metrics.tabsSettled ?? 0],
+            ] as const
+          ).map(([label, metric, local]) => {
+            const cw = snapshot?.cloudwatch.lastMinute?.[metric];
+            return (
+              <Fragment key={metric}>
+                <dt>{label}</dt>
+                <dd>
+                  {local}
+                  {cw !== undefined && <span className="metrics__cw" title="last minute, from CloudWatch">{cw > 0 ? ` +${cw}` : ""}</span>}
+                </dd>
+              </Fragment>
+            );
+          })}
         </dl>
+        {snapshot?.cloudwatch.alarm === "ALARM" && <div className="metrics__alarm">Inspector: too many walkouts</div>}
       </aside>
+
+      {snapshot?.happyHour.active && !closed && (
+        <div className="happy" role="status">
+          Happy hour · ales and wine half price until {clockLabel(snapshot.happyHour.endsAt)}
+        </div>
+      )}
+
+      {snapshot?.closing && <Closing summary={snapshot.closing} />}
 
       {offer && (
         <section className="hud__panel offer" aria-label={`${offer.patronName} offers you a drink`} role="dialog">
@@ -113,7 +139,7 @@ export function Hud({ send }: Props): React.JSX.Element {
         </section>
       )}
 
-      {slumped && (
+      {slumped && !closed && (
         <div className="slump" role="status">
           <div className="slump__zzz" aria-hidden="true">zzz</div>
           <div>The bartender is face down on the bar. {Math.ceil(snapshot?.bartender.slumpRemaining ?? 0)}s. Orders keep coming.</div>
@@ -123,6 +149,7 @@ export function Hud({ send }: Props): React.JSX.Element {
         </div>
       )}
 
+      {!closed && (
       <section className="hud__panel hud__panel--bottom actions" aria-label="Bartender actions">
         <button type="button" className="hud__button" disabled={!ready || !idle || ticket !== null} onClick={() => send({ type: "takeOrder" })}>
           Take order <kbd>Space</kbd>
@@ -136,14 +163,22 @@ export function Hud({ send }: Props): React.JSX.Element {
         <button type="button" className="hud__button hud__button--quiet" disabled={connection !== "open" || !idle} onClick={() => send({ type: "drinkWater" })} title={`Water: BAC -20, costs 2 seconds. Prices: beer £${PRICES.beer.toFixed(2)}, wine £${PRICES.wine.toFixed(2)}, cola £${PRICES.cola.toFixed(2)}.`}>
           Water <kbd>W</kbd>
         </button>
-        <button type="button" className="hud__button hud__button--quiet" disabled title="Milestone 4">
+        <button
+          type="button"
+          className="hud__button hud__button--quiet"
+          disabled={!ready || (snapshot?.happyHour.used ?? false)}
+          onClick={() => send({ type: "happyHour" })}
+          title={snapshot?.happyHour.used ? "Already rung tonight" : "Once a night: a free round for everyone, half price for an hour"}
+        >
           Happy hour <kbd>H</kbd>
         </button>
         <button type="button" className="hud__button hud__button--quiet" disabled title="Milestone 5">
           Mute <kbd>M</kbd>
         </button>
       </section>
+      )}
 
+      {!closed && (
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`toast toast--${t.kind}`}>
@@ -151,6 +186,58 @@ export function Hud({ send }: Props): React.JSX.Element {
           </div>
         ))}
         {lastError && <div className="toast toast--error" role="alert">{lastError}</div>}
+      </div>
+      )}
+    </div>
+  );
+}
+
+
+/** PRD 6.9: the closing screen with the score and one line about the emulator, details on a toggle. */
+function Closing({ summary }: { readonly summary: ClosingSummary }): React.JSX.Element {
+  const [details, setDetails] = useState(false);
+  const f = summary.fidelity;
+  return (
+    <div className="closing" role="dialog" aria-label="Closing time">
+      <div className="closing__card">
+        <h1 className="closing__title">Time, ladies and gentlemen</h1>
+        <div className="closing__score">
+          <span className="closing__score-label">Score</span>
+          <span className="closing__score-value">{summary.score.toFixed(2)}</span>
+        </div>
+        <dl className="closing__rows">
+          <dt>Till</dt>
+          <dd>£{summary.till.toFixed(2)}</dd>
+          <dt>Breakages</dt>
+          <dd>-£{summary.breakages.toFixed(2)}</dd>
+          <dt>Left without paying</dt>
+          <dd>{summary.leftWithoutPaying}{summary.walkouts === 0 && <span className="closing__bonus"> · +£20.00 bonus</span>}</dd>
+          <dt>Receipts on the wall</dt>
+          <dd>{summary.receiptsOnWall}</dd>
+          <dt>Orders drained at close</dt>
+          <dd>{summary.drained} <span className="closing__muted">(receive-and-delete; PurgeQueue is not implemented)</span></dd>
+          <dt>Tabs settled at the door</dt>
+          <dd>{summary.openTabsSettled}</dd>
+        </dl>
+        <div className="closing__fidelity">
+          Ran on AWS Emulator {f.build}: {f.matched} of {f.total} behaviours matched AWS.
+          <button type="button" className="closing__toggle" onClick={() => setDetails((d) => !d)} aria-expanded={details}>
+            {details ? "hide details" : "details"}
+          </button>
+        </div>
+        {details && (
+          <ol className="fidelity">
+            {f.items.map((item) => (
+              <li key={item.id} className={`fidelity__item fidelity__item--${item.verdict}`}>
+                <span className="fidelity__mark" aria-hidden="true">{item.verdict === "matches" ? "✓" : item.verdict === "unverified" ? "?" : "✗"}</span>
+                <span className="fidelity__title">{item.title}</span>
+                <span className="fidelity__verdict">{item.verdict}</span>
+                <span className="fidelity__note">{item.note}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+        <div className="closing__hint">Restart the back office for another night (`npm run night -- --seed N`).</div>
       </div>
     </div>
   );

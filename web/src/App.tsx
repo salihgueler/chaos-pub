@@ -24,6 +24,10 @@ export function App(): React.JSX.Element {
         case "W":
           send({ type: "drinkWater" });
           return;
+        case "h":
+        case "H":
+          send({ type: "happyHour" });
+          return;
         case "1":
           if (snap?.offer) send({ type: "answerOffer", drink: "beer" });
           return;

@@ -9,6 +9,9 @@ import { Bartender } from "./Bartender";
 import { Ticket } from "./Ticket";
 import { Spills } from "./Spills";
 import { DrunkCamera } from "./DrunkCamera";
+import { Chalkboards } from "./Chalkboards";
+import { PolaroidWall } from "./PolaroidWall";
+import { Inspector, WallLamps } from "./Inspector";
 import { ROOM } from "./theme";
 import { usePub } from "../store";
 
@@ -51,6 +54,10 @@ export function PubScene({ send }: Props): React.JSX.Element {
       {!DEBUG_TOPDOWN && <DrunkCamera />}
       {snapshot && <Bartender state={snapshot.bartender} />}
       {snapshot && <Spills spills={snapshot.spills} />}
+      <Chalkboards />
+      <WallLamps />
+      <PolaroidWall frames={snapshot?.wall ?? []} />
+      {snapshot && <Inspector alarm={snapshot.cloudwatch.alarm} reason={snapshot.cloudwatch.alarmReason} />}
       {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} />)}
       {snapshot?.ticket && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} />}
     </Canvas>

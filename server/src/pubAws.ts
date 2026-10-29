@@ -16,11 +16,11 @@ import {
   PutItemCommand,
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { PutEventsCommand } from "@aws-sdk/client-eventbridge";
-import { PutMetricDataCommand } from "@aws-sdk/client-cloudwatch";
-import { PRICES, type Drink } from "@chaos-pub/shared";
+import { DescribeAlarmsCommand, GetMetricStatisticsCommand, PutMetricDataCommand } from "@aws-sdk/client-cloudwatch";
+import { PRICES, type AlarmState, type Drink, type ReceiptFrame } from "@chaos-pub/shared";
 import type { AwsClients } from "./emulator.js";
 import { NAMES } from "./bootstrap.js";
 
@@ -332,7 +332,53 @@ export class PubAws {
       .slice(0, limit);
   }
 
-  /** Behaviour 8: the browser fetches this URL directly; the emulator serves it. */
+  /** PRD 6.7: the newest receipts with their metadata and whether a correction exists. */
+  async wallFrames(limit = 8, nameOf: (patronId: string) => string = (id) => id): Promise<readonly ReceiptFrame[]> {
+    const newest = await this.listReceipts(limit);
+    const frames: ReceiptFrame[] = [];
+    for (const { key, lastModified } of newest) {
+      const [head, versions] = await Promise.all([
+        this.aws.s3.send(new HeadObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key })),
+        this.aws.s3.send(new ListObjectVersionsCommand({ Bucket: NAMES.receiptsBucket, Prefix: key })),
+      ]);
+      const meta = head.Metadata ?? {};
+      const patronId = key.split("/")[1] ?? "";
+      frames.push({
+        key,
+        patronId,
+        patronName: nameOf(patronId),
+        drink: (meta.drink as Drink | undefined) ?? "beer",
+        price: Number.parseFloat(meta.price ?? "0"),
+        bartenderBac: Number.parseInt(meta.bartenderbac ?? "0", 10),
+        servedAt: meta.servedat ?? lastModified.toISOString(),
+        corrected: (versions.Versions ?? []).length > 1,
+        // The browser fetches this same-origin path; Vite proxies /receipts/* to the presigned URL
+        // the back office serves at /receipt?key=. The emulator sends no CORS headers (finding), so
+        // a direct cross-origin presigned fetch from the page would be blocked.
+        href: `/receipt?key=${encodeURIComponent(key)}`,
+      });
+    }
+    return frames;
+  }
+
+  async countReceipts(): Promise<number> {
+    const r = await this.aws.s3.send(new ListObjectsV2Command({ Bucket: NAMES.receiptsBucket, Prefix: "receipts/" }));
+    return r.KeyCount ?? r.Contents?.length ?? 0;
+  }
+
+  /**
+   * Behaviour 8 in practice: presign the GET (proving the URL resolves) and fetch the bytes
+   * through the trusted agent, so the browser can get them same-origin. The presigned URL
+   * is returned too and sent as a header, so a curious player can see it was real.
+   */
+  async fetchReceipt(key: string): Promise<{ body: Buffer; contentType: string; presignedUrl: string }> {
+    const presignedUrl = await this.presignReceipt(key);
+    const r = await this.aws.s3.send(new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }));
+    const bytes = await r.Body?.transformToByteArray();
+    return { body: Buffer.from(bytes ?? new Uint8Array()), contentType: r.ContentType ?? "text/plain", presignedUrl };
+  }
+
+  /** Behaviour 8: a presigned GET the emulator serves. */
   async presignReceipt(key: string): Promise<string> {
     return getSignedUrl(this.aws.s3, new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }), { expiresIn: 300 });
   }
@@ -362,5 +408,29 @@ export class PubAws {
     const data = Object.entries(values).map(([MetricName, Value]) => ({ MetricName, Value, Unit: "Count" as const }));
     if (data.length === 0) return;
     await this.aws.cloudwatch.send(new PutMetricDataCommand({ Namespace: NAMES.metricsNamespace, MetricData: data }));
+  }
+
+  /** Behaviour 9: the inspector's mood is the alarm state, as CloudWatch evaluates it. */
+  async alarmState(): Promise<{ state: AlarmState; reason: string }> {
+    const r = await this.aws.cloudwatch.send(new DescribeAlarmsCommand({ AlarmNames: [NAMES.walkoutsAlarm] }));
+    const a = r.MetricAlarms?.[0];
+    const state = a?.StateValue;
+    return { state: state === "OK" || state === "ALARM" || state === "INSUFFICIENT_DATA" ? state : "UNKNOWN", reason: a?.StateReason ?? "" };
+  }
+
+  /** Behaviour 9: the scoreboard reads back what PutMetricData sent, summed over the last minute. */
+  async lastMinuteSums(metricNames: readonly string[]): Promise<Record<string, number>> {
+    const end = new Date();
+    const start = new Date(end.getTime() - 60_000);
+    const out: Record<string, number> = {};
+    await Promise.all(
+      metricNames.map(async (name) => {
+        const r = await this.aws.cloudwatch.send(
+          new GetMetricStatisticsCommand({ Namespace: NAMES.metricsNamespace, MetricName: name, StartTime: start, EndTime: end, Period: 60, Statistics: ["Sum"] }),
+        );
+        out[name] = (r.Datapoints ?? []).reduce((sum, d) => sum + (d.Sum ?? 0), 0);
+      }),
+    );
+    return out;
   }
 }

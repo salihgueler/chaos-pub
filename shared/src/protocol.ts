@@ -84,6 +84,70 @@ export interface SpillState {
   readonly age: number; // seconds since the drop
 }
 
+/** One frame on the polaroid wall (PRD 6.7): the newest receipts from S3. */
+export interface ReceiptFrame {
+  readonly key: string;
+  readonly patronId: string;
+  readonly patronName: string;
+  readonly drink: Drink;
+  readonly price: number;
+  readonly bartenderBac: number;
+  readonly servedAt: string;
+  /** More than one version exists: a corrected receipt, shown with a little tear. */
+  readonly corrected: boolean;
+  /** Same-origin path the browser fetches (the Vite proxy forwards it to the emulator's presigned URL). */
+  readonly href: string;
+}
+
+export type AlarmState = "OK" | "ALARM" | "INSUFFICIENT_DATA" | "UNKNOWN";
+
+/** PRD 6.8: the scoreboard comes from CloudWatch, not memory. */
+export interface CloudWatchView {
+  readonly alarm: AlarmState;
+  readonly alarmReason: string;
+  /** Sum of each metric over the last minute as CloudWatch reports it, or null if the read failed. */
+  readonly lastMinute: Readonly<Record<string, number>> | null;
+  readonly readAt: number;
+}
+
+export interface HappyHourState {
+  readonly active: boolean;
+  readonly endsAt: number; // pub clock minutes
+  readonly used: boolean;
+  /** How the free round reached the queue; a finding for the emulator team. */
+  readonly path: "fallback-fanout" | "none";
+  readonly delivered: number;
+}
+
+/** PRD 6.9: what the closing screen shows. */
+export interface ClosingSummary {
+  readonly till: number;
+  readonly breakages: number;
+  readonly walkouts: number;
+  readonly leftWithoutPaying: number; // walkouts queue depth, read from SQS
+  readonly receiptsOnWall: number; // counted from S3
+  readonly drained: number; // orders cleared by receive-and-delete
+  readonly openTabsSettled: number;
+  readonly score: number;
+  readonly fidelity: FidelityReport;
+}
+
+export type FidelityVerdict = "matches" | "differs" | "not-implemented" | "unverified";
+
+export interface FidelityItem {
+  readonly id: number;
+  readonly title: string;
+  readonly verdict: FidelityVerdict;
+  readonly note: string;
+}
+
+export interface FidelityReport {
+  readonly build: string;
+  readonly items: readonly FidelityItem[];
+  readonly matched: number;
+  readonly total: number;
+}
+
 export interface Snapshot {
   readonly type: "snapshot";
   readonly tick: number;
@@ -98,7 +162,10 @@ export interface Snapshot {
   readonly spills: readonly SpillState[];
   readonly queueDepth: number;
   readonly queueInFlight: number;
-  readonly happyHour: boolean;
+  readonly happyHour: HappyHourState;
+  readonly wall: readonly ReceiptFrame[];
+  readonly cloudwatch: CloudWatchView;
+  readonly closing: ClosingSummary | null;
   readonly nightOver: boolean;
   readonly metrics: {
     readonly drinksServed: number;
@@ -147,6 +214,8 @@ export type GameEventKind =
   | "slump"
   | "wake"
   | "water"
+  | "happyHour"
+  | "closing"
   | "info";
 
 /** A discrete thing that happened, for toasts and sounds; state itself travels in snapshots. */

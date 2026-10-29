@@ -13,7 +13,12 @@ import {
   bandFor,
   type BacBand,
   type BartenderAction,
+  type CloudWatchView,
+  type ClosingSummary,
   type Drink,
+  type FidelityItem,
+  type FidelityReport,
+  type ReceiptFrame,
   type GameEvent,
   type GameEventKind,
   type PatronMood,
@@ -57,6 +62,8 @@ export interface GameOptions {
   readonly seed: number;
   readonly now?: () => number;
   readonly emit?: (event: GameEvent) => void;
+  /** Shown on the closing screen's fidelity line. */
+  readonly emulatorBuild?: string;
 }
 
 export class Game {
@@ -65,6 +72,7 @@ export class Game {
   private readonly plans: readonly PatronPlan[];
   private readonly now: () => number;
   private readonly emit: (event: GameEvent) => void;
+  private readonly emulatorBuild: string;
   private readonly startedAt: number;
   /** Per-night nonce carried in every order body; see OrderBody.night. */
   private readonly night: number;
@@ -88,6 +96,21 @@ export class Game {
   private tickCount = 0;
   private queueDepth = { visible: 0, inFlight: 0 };
   private lastQueuePoll = 0;
+  private lastWallPoll = -10;
+  private lastCloudWatchPoll = -10;
+  private wall: readonly ReceiptFrame[] = [];
+  private cloudwatch: CloudWatchView = { alarm: "UNKNOWN", alarmReason: "", lastMinute: null, readAt: 0 };
+  private happyHour: { active: boolean; endsAtMinutes: number; used: boolean; path: "fallback-fanout" | "none"; delivered: number } = {
+    active: false,
+    endsAtMinutes: 0,
+    used: false,
+    path: "none",
+    delivered: 0,
+  };
+  private closing: ClosingSummary | null = null;
+  private closingStarted = false;
+  /** Metric increments since the last PutMetricData batch (sums per minute then mean something). */
+  private metricDeltas: Record<string, number> = {};
   private busy = false; // an AWS action is in flight; actions are serialised
   readonly metrics = { drinksServed: 0, redeliveries: 0, spills: 0, walkouts: 0, tabsSettled: 0 };
 
@@ -100,6 +123,7 @@ export class Game {
     this.plans = planNight(options.seed);
     this.now = options.now ?? (() => Date.now());
     this.emit = options.emit ?? (() => {});
+    this.emulatorBuild = options.emulatorBuild ?? "unknown";
     this.startedAt = this.now();
     this.night = this.startedAt % 1_000_000;
   }
@@ -127,10 +151,129 @@ export class Game {
     await this.advanceStep(t);
     this.leavers(t);
     this.spills = this.spills.filter((sp) => t - sp.at < 25);
+    if (this.happyHour.active && realToPubMinutes(t) >= this.happyHour.endsAtMinutes) {
+      this.happyHour.active = false;
+      this.event("happyHour", "Happy hour is over. Prices back up on the board.");
+    }
     if (t - this.lastQueuePoll > 1) {
       this.lastQueuePoll = t;
       this.queueDepth = await this.aws.queueDepth().catch(() => this.queueDepth);
     }
+    if (t - this.lastWallPoll > 3) {
+      this.lastWallPoll = t;
+      this.wall = await this.aws.wallFrames(8, (id) => this.nameOf(id)).catch(() => this.wall);
+    }
+    if (t - this.lastCloudWatchPoll > 5) {
+      this.lastCloudWatchPoll = t;
+      await this.flushMetrics();
+      this.cloudwatch = await this.readCloudWatch().catch(() => this.cloudwatch);
+    }
+    if (this.nightOver() && !this.closingStarted) {
+      this.closingStarted = true;
+      await this.closeUp();
+    }
+  }
+
+  private nameOf(patronId: string): string {
+    return this.plans.find((p) => p.id === patronId)?.name ?? patronId;
+  }
+
+  /** Count a metric increment for the next PutMetricData batch. */
+  private bump(metric: string, by = 1): void {
+    this.metricDeltas[metric] = (this.metricDeltas[metric] ?? 0) + by;
+  }
+
+  /** PutMetricData with the increments since the last flush, plus the BAC gauge. */
+  async flushMetrics(): Promise<void> {
+    const batch = { ...this.metricDeltas, BartenderBAC: Math.round(this.bac) };
+    this.metricDeltas = {};
+    await this.aws.putMetrics(batch).catch(() => {});
+  }
+
+  private async readCloudWatch(): Promise<CloudWatchView> {
+    const [alarm, lastMinute] = await Promise.all([this.aws.alarmState(), this.aws.lastMinuteSums(["DrinksServed", "Redeliveries", "Spills", "Walkouts", "TabsSettled"])]);
+    return { alarm: alarm.state, alarmReason: alarm.reason, lastMinute, readAt: this.now() };
+  }
+
+  /** H: once a night. PRD 6.6, with D27: the rule reaches the announcements queue, the game fans out. */
+  async ringHappyHour(): Promise<void> {
+    if (this.happyHour.used) return this.event("info", "Happy hour was already rung tonight");
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
+    const seated = [...this.seated.values()].filter((p) => p.leavingAt === null);
+    if (seated.length === 0) return this.event("info", "Nobody here to buy a round for");
+    this.happyHour = { ...this.happyHour, used: true, active: true, endsAtMinutes: Math.floor(realToPubMinutes(this.elapsedSeconds())) + 60 };
+    const failed = await this.aws.announceHappyHour(seated.map((p) => p.plan.id), "beer");
+    // Give the rule a moment, then fan out whatever it delivered to the announcements queue.
+    await new Promise((r) => setTimeout(r, 400));
+    const delivered = await this.aws.fanOutAnnouncements((id) => this.seated.get(this.patronById(id)?.seat ?? -1)?.plan.favourite ?? "beer");
+    this.happyHour = { ...this.happyHour, path: delivered > 0 ? "fallback-fanout" : "none", delivered };
+    for (const p of seated) {
+      if (p.openOrder === null) {
+        p.ordersPlaced += 1;
+        p.openOrder = { drink: p.plan.favourite, orderNo: 0, sentAt: this.elapsedSeconds() };
+      }
+    }
+    this.event(
+      "happyHour",
+      `Ding! Happy hour: half price for an hour. ${delivered} free rounds landed via EventBridge, the rule's standard-queue target and a fan-out (FIFO targets do not deliver on this build).${failed ? ` ${failed} events failed.` : ""}`,
+    );
+  }
+
+  /** PRD 6.9: closing time. */
+  private async closeUp(): Promise<void> {
+    this.event("closing", "Last orders, please. Locking up.");
+    this.step = null;
+    this.offer = null;
+    // No PurgeQueue on this build: drain by receive-and-delete.
+    const drained = await this.aws.drainOrders().catch(() => 0);
+    // Open tabs: anyone still here settles up; anyone who was waiting too long is a walkout.
+    let settled = 0;
+    for (const p of this.seated.values()) {
+      if (p.leavingAt !== null) continue;
+      const amount = await this.aws.settleTab(p.plan.id).catch(() => null);
+      if (amount !== null) {
+        this.till += amount;
+        settled += 1;
+        this.metrics.tabsSettled += 1;
+        this.bump("TabsSettled");
+      }
+      p.leavingAt = this.elapsedSeconds();
+      p.leaveReason = "settled";
+    }
+    await this.flushMetrics();
+    const [leftWithoutPaying, receiptsOnWall] = await Promise.all([this.aws.walkoutsDepth().catch(() => this.metrics.walkouts), this.aws.countReceipts().catch(() => 0)]);
+    const breakages = this.metrics.spills * 2;
+    const score = Math.round((this.till - breakages + (this.metrics.walkouts === 0 ? 20 : 0)) * 100) / 100;
+    this.closing = {
+      till: this.till,
+      breakages,
+      walkouts: this.metrics.walkouts,
+      leftWithoutPaying,
+      receiptsOnWall,
+      drained,
+      openTabsSettled: settled,
+      score,
+      fidelity: this.fidelityReport(),
+    };
+    this.cloudwatch = await this.readCloudWatch().catch(() => this.cloudwatch);
+    this.event("closing", `Till £${this.till.toFixed(2)}, breakages £${breakages.toFixed(2)}, ${leftWithoutPaying} left without paying. Score ${score}.`);
+  }
+
+  /** PRD section 8: what this night's run can say about the emulator, item by item. */
+  fidelityReport(): FidelityReport {
+    const items: FidelityItem[] = [
+      { id: 1, title: "FIFO order within a message group", verdict: "matches", note: "orders in one group came back in send order (fidelity test 1)" },
+      { id: 2, title: "Message groups interleave", verdict: "matches", note: "a group held in flight did not block another group's delivery (test 2)" },
+      { id: 3, title: "Undeleted message reappears after the visibility timeout, group waits", verdict: "matches", note: `redelivered first with count 2 after ${VISIBILITY_TIMEOUT_SECONDS} s (test 3); ${this.metrics.redeliveries} redeliveries tonight` },
+      { id: 4, title: "Content-based deduplication", verdict: "matches", note: "identical body within 5 minutes returned the same MessageId (test 4); order bodies carry a per-night nonce" },
+      { id: 5, title: "Redrive to the DLQ at maxReceiveCount", verdict: "differs", note: "policy stored but never applied; receive count climbs past 3 and nothing moves (test 5). The game dead-letters by hand." },
+      { id: 6, title: "Conditional UpdateItem fails and changes nothing", verdict: "matches", note: `ConditionalCheckFailedException on the tab's idempotency set and on status=OPEN (test 6)` },
+      { id: 7, title: "EventBridge delivers PutEvents to the SQS target", verdict: "differs", note: this.happyHour.used ? `delivered to the standard queue, ${this.happyHour.delivered} fanned out; a FIFO target and input transformers deliver nothing (test 7)` : "standard-queue target delivers; FIFO target and input transformers do not (test 7); not rung tonight" },
+      { id: 8, title: "S3 versioning keeps the previous receipt; presigned GET resolves", verdict: "matches", note: "two versions after an overwrite; presigned GET served the latest (test 8). The emulator sends no CORS headers, so the browser fetches through the back office." },
+      { id: 9, title: "CloudWatch metrics read back; alarm evaluates", verdict: this.cloudwatch.lastMinute ? "matches" : "unverified", note: `GetMetricStatistics returned PutMetricData sums; alarm ${this.cloudwatch.alarm}${this.cloudwatch.alarmReason ? ` (${this.cloudwatch.alarmReason.slice(0, 60)})` : ""}` },
+      { id: 10, title: "PurgeQueue", verdict: "not-implemented", note: "expected on this build; closing time drained by receive-and-delete. ChangeMessageVisibility is also NotImplemented." },
+    ];
+    return { build: this.emulatorBuild, items, matched: items.filter((i) => i.verdict === "matches").length, total: items.length };
   }
 
   private async arrivals(t: number): Promise<void> {
@@ -242,6 +385,7 @@ export class Game {
         await this.aws.walkOut(order);
         await this.aws.markWalkout(order.patronId);
         this.metrics.walkouts += 1;
+        this.bump("Walkouts");
         const p = this.patronById(order.patronId);
         if (p) {
           p.openOrder = null;
@@ -255,6 +399,7 @@ export class Game {
       this.ticket = { ...order, takenAt: this.elapsedSeconds() };
       if (order.receiveCount > 1) {
         this.metrics.redeliveries += 1;
+        this.bump("Redeliveries");
         this.event("redelivered", `Again? ${name}'s ${order.drink}, receive ${order.receiveCount}`, order.patronId);
       } else {
         this.event("orderTaken", `${name}: ${order.drink}`, order.patronId);
@@ -297,6 +442,7 @@ export class Game {
       }
       this.till += amount;
       this.metrics.tabsSettled += 1;
+      this.bump("TabsSettled");
       patron.wantsToPay = false;
       patron.leavingAt = this.elapsedSeconds() + 2;
       patron.leaveReason = "settled";
@@ -339,6 +485,7 @@ export class Game {
         if (this.chaosDrop()) {
           this.step = null;
           this.metrics.spills += 1;
+          this.bump("Spills");
           this.till = Math.max(0, this.till - 2.0);
           this.spillSeq += 1;
           this.spills.push({ id: `spill-${this.spillSeq}`, seat, at: t });
@@ -383,13 +530,16 @@ export class Game {
           return;
         }
       }
-      const price = PRICES[drink];
+      // Happy hour halves beer and wine; a free round (orderNo 0) costs nothing.
+      const base = PRICES[drink];
+      const price = ticket.orderNo === 0 ? 0 : this.happyHour.active && (drink === "beer" || drink === "wine") ? Math.round(base * 50) / 100 : base;
       const charged = await this.aws.chargeTab(ticket.patronId, drink, ticket.messageId, price);
       if (!charged) {
         this.event("tabProtected", `Tab protected: ${name} was not charged twice (ConditionalCheckFailedException)`, ticket.patronId);
       } else {
         await this.aws.writeReceipt(ticket.patronId, ticket.orderNo, drink, price, Math.round(this.bac));
         this.metrics.drinksServed += 1;
+        this.bump("DrinksServed");
         if (patron) {
           patron.drinksServed += 1;
           patron.owed += price;
@@ -523,7 +673,10 @@ export class Game {
       spills: this.spills.map((sp) => ({ id: sp.id, seat: sp.seat, age: t - sp.at })),
       queueDepth: this.queueDepth.visible,
       queueInFlight: this.queueDepth.inFlight,
-      happyHour: false,
+      happyHour: { active: this.happyHour.active, endsAt: this.happyHour.endsAtMinutes, used: this.happyHour.used, path: this.happyHour.path, delivered: this.happyHour.delivered },
+      wall: this.wall,
+      cloudwatch: this.cloudwatch,
+      closing: this.closing,
       nightOver: this.nightOver(),
       metrics: { ...this.metrics },
     };

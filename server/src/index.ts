@@ -13,7 +13,6 @@ import { Game } from "./game.js";
 
 const PORT = Number.parseInt(process.env.PUB_SERVER_PORT ?? "8787", 10);
 const SNAPSHOT_HZ = 10;
-const METRICS_EVERY_MS = 5000;
 
 function log(line: string): void {
   process.stdout.write(`[server] ${line}\n`);
@@ -69,13 +68,36 @@ async function main(): Promise<void> {
   const broadcast = (message: ServerMessage): void => {
     for (const client of wss.clients) send(client, message);
   };
-  const game = new Game(pub, { seed, emit: broadcast });
+  const game = new Game(pub, { seed, emit: broadcast, emulatorBuild: build });
   let tick = 0;
 
   http.on("request", (req, res) => {
-    if (req.url === "/health") {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, emulator: build, tick, seed, resources: resources.list.length }));
+      return;
+    }
+    if (url.pathname === "/receipt") {
+      // The polaroid wall's click (PRD 6.7). The emulator sends no CORS headers, so the browser
+      // cannot fetch the presigned URL cross-origin. The back office presigns it and streams the
+      // bytes; the page sees a same-origin path and never holds a credential or the CA.
+      const key = url.searchParams.get("key") ?? "";
+      if (!/^receipts\/[A-Za-z0-9_-]+\/\d{3}\.txt$/.test(key)) {
+        res.writeHead(400, { "content-type": "text/plain" });
+        res.end("bad key");
+        return;
+      }
+      void pub
+        .fetchReceipt(key)
+        .then(({ body, contentType, presignedUrl }) => {
+          res.writeHead(200, { "content-type": contentType, "cache-control": "no-store", "x-presigned-url": presignedUrl });
+          res.end(body);
+        })
+        .catch((e: unknown) => {
+          res.writeHead(502, { "content-type": "text/plain" });
+          res.end(`receipt fetch failed: ${e instanceof Error ? e.message : String(e)}`);
+        });
       return;
     }
     res.writeHead(404);
@@ -126,7 +148,7 @@ async function main(): Promise<void> {
           void game.answerOffer(parsed.drink).catch(fail);
           return;
         case "happyHour":
-          send(ws, { type: "error", message: "happyHour arrives in milestone 4" });
+          void game.ringHappyHour().catch(fail);
           return;
       }
     });
@@ -146,13 +168,8 @@ async function main(): Promise<void> {
       });
   }, 1000 / SNAPSHOT_HZ);
 
-  const metricsInterval = setInterval(() => {
-    void pub.putMetrics({ ...game.metrics, BartenderBAC: game.snapshot().bartender.bac }).catch((e: unknown) => log(`metrics: ${e instanceof Error ? e.message : String(e)}`));
-  }, METRICS_EVERY_MS);
-
   const shutdown = (): void => {
     clearInterval(interval);
-    clearInterval(metricsInterval);
     wss.close();
     http.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1000).unref();
