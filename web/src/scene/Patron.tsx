@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useMemo, Suspense } from "react";
 import { Html } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
 import type { Drink, PatronReaction, PatronState } from "@chaos-pub/shared";
@@ -6,10 +6,11 @@ import { Glass } from "./characters/Glass";
 import { seatPosition, servePosition, TAPS_POSITION } from "./layout";
 import { ROOM } from "./theme";
 import { usePub } from "../store";
-import { Figure, POSES, type Gaze } from "./characters/Figure";
-import { Face, type Expression } from "./characters/Face";
+import { PackFigure } from "./characters/PackFigure";
+import { POSES } from "./characters/rig";
+import type { Gaze } from "./characters/poseDriver";
 import { archetypeFor } from "./characters/archetypes";
-import { frame } from "./characters/rig";
+import { outfitFor } from "./characters/outfits";
 
 
 /** Four simple glyphs, one per drink (PRD 6.11). Inline SVG so no asset loads. */
@@ -56,30 +57,25 @@ interface Props {
 }
 
 /**
- * A patron on the shared rig (docs/character-design.md): a fixed look per regular,
- * posture from mood, face from mood and patience. Legs and the lower body sit
- * behind the bar from the camera; the head and shoulders do the acting.
+ * A patron from the Quaternius packs (docs/character-design.md, pack section): a
+ * fixed outfit and tints per regular, posture from mood, reactions and gaze from
+ * the server. Faces are the pack's own, so mood shows in the body, not the brows.
  */
 function PatronInner({ patron, onClick, quiet = false }: Props): React.JSX.Element {
   const [x, , z] = seatPosition(patron.seat);
   const facing = Math.atan2(-x, -z); // local +z points at the centre of the horseshoe
   const look = archetypeFor(patron.name, patron.coat, patron.hat);
+  const outfit = useMemo(() => outfitFor(patron.name, look), [patron.name, look]);
   const standing = patron.mood === "leaving";
   const pose = standing && patron.owed === 0 ? POSES.wave : POSES[patron.mood];
-  const cross = patron.bubble?.red ?? false;
   const rx = patron.lastEvent;
   const reacting = (kind: PatronReaction, upto: number): boolean => rx !== null && rx.kind === kind && rx.age < upto;
-  const expression: Expression =
-    reacting("laugh", 1.6) || reacting("gasp", 1.2) ? "open"
-    : reacting("wrongDrink", 1.6) ? "tight"
-    : patron.mood === "content" ? "smile" : patron.mood === "impatient" ? (cross ? "open" : "frown") : patron.mood === "leaving" ? "smile" : "neutral";
-  const brow = reacting("flinch", 0.45) || reacting("gasp", 1.2) ? 0.4 : patron.mood === "content" ? 0.25 : patron.mood === "impatient" ? -0.35 : 0;
-  const browAsym = reacting("wrongDrink", 1.6) || reacting("shrug", 0.9) ? 0.5 : 0;
   const click = (e: ThreeEvent<MouseEvent>): void => {
     e.stopPropagation();
     onClick(patron);
   };
-  const headY = frame(look, standing).headY;
+  // Seated head height for a 1.84 m model scaled to the archetype, used for the tag and the gaze pitch.
+  const headY = standing ? look.height - 0.1 : 1.52 + (look.height - 1.7) * 0.5;
   const reducedMotion = usePub((s) => s.reducedMotion);
 
   // Gaze (character design 6.4): the server says what to look at, the client works out the angle.
@@ -100,52 +96,37 @@ function PatronInner({ patron, onClick, quiet = false }: Props): React.JSX.Eleme
     : patron.look === "ticket" ? toLocal(0.75, ROOM.barHeight + 0.07, -(ROOM.barRadius - 0.05))
     : patron.look === "glass" ? { yaw: 0.25, pitch: 0.4 }
     : "wander";
-  const gazeX = gaze === "wander" ? 0 : Math.max(-1, Math.min(1, gaze.yaw / 0.7));
-  const gazeY = gaze === "wander" ? 0 : Math.max(-1, Math.min(1, -gaze.pitch / 0.5));
 
   return (
     <group position={[x, 0, z]} rotation={[0, facing, 0]}>
-      <Figure
-        build={look}
-        standing={standing}
-        pose={pose}
-        coat={look.coat}
-        skin={look.skin}
-        hat={look.hat}
-        hatColor={look.hatColor}
-        props={look.props}
-        onClick={click}
-        phase={patron.seat * 1.7}
-        gaze={gaze}
-        drink={patron.holding}
-        drinkKey={patron.servedAt}
-        reaction={rx}
-        still={reducedMotion}
-        rightHand={
-          reacting("wrongDrink", 1.6) && patron.bubble ? (
-            <group position={[0, -0.03, 0.03]} rotation={[0.3, 0, 0]}>
+      {/* Own boundary: a model still loading must not suspend the parent, which would hide the
+          whole scene and tear down every drei <Html> root (React then throws on the stale unmount). */}
+      <Suspense fallback={null}>
+        <PackFigure
+          outfit={outfit}
+          height={look.height}
+          standing={standing}
+          pose={pose}
+          hat={look.hat}
+          hatColor={look.hatColor}
+          props={look.props}
+          onClick={click}
+          phase={patron.seat * 1.7}
+          gaze={gaze}
+          drink={patron.holding}
+          drinkKey={patron.servedAt}
+          reaction={rx}
+          still={reducedMotion}
+          rightHand={
+            reacting("wrongDrink", 1.6) && patron.bubble ? (
               <Glass drink={patron.bubble.drink === "wine" ? "beer" : "wine"} level={1} />
-            </group>
-          ) : undefined
-        }
-      >
-        <Face
-          skin={look.skin}
-          hair={look.hair}
-          hairColor={look.hairColor}
-          expression={expression}
-          brow={brow}
-          browAsym={browAsym}
-          gazeX={gazeX}
-          gazeY={gazeY}
-          glasses={look.props.includes("glasses")}
-          freckles={look.props.includes("freckles")}
-          {...(look.props.includes("rednose") ? { noseColor: "#c46a5a" } : {})}
+            ) : undefined
+          }
         />
-      </Figure>
+      </Suspense>
       {/* Name tag and speech bubble as DOM overlays anchored above the head. */}
       {!quiet && (
-      <Html position={[0, headY + 0.24, 0]} center distanceFactor={6} zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
+      <Html position={[0, headY + 0.5, 0]} center distanceFactor={6} zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
         <div className="tag">
           <div className="tag__name">{patron.name}</div>
           {patron.bubble && (

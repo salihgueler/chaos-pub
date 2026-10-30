@@ -1,19 +1,16 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, Suspense } from "react";
 import { useFrame } from "@react-three/fiber";
 import type { Group } from "three";
 import { Html } from "@react-three/drei";
 import type { AlarmState } from "@chaos-pub/shared";
 import { PALETTE, ROOM } from "./theme";
-import { Figure } from "./characters/Figure";
-import { Face } from "./characters/Face";
+import { PackFigure } from "./characters/PackFigure";
+import { INSPECTOR_OUTFIT } from "./characters/outfits";
 import { geo, type ArmPose, type BodyPose } from "./characters/rig";
 import { TAPS_POSITION } from "./layout";
 import { usePub } from "../store";
 
-const BUILD = { torsoR: 0.17, height: 1.7 } as const;
-const SUIT = "#5a6470";
-const SKIN = "#f1d2b6";
-const HAIR = "#b9b1a6";
+const HEIGHT = 1.7;
 const PAPER = "#e8e2d2";
 
 const READ: ArmPose = { shoulderX: -0.5, shoulderZ: 0.35, elbowX: -1.55 }; // both hands hold the paper at chest height
@@ -103,84 +100,69 @@ function InspectorInner({ alarm, reason }: { readonly alarm: AlarmState; readonl
           </mesh>
         </group>
       )}
-      <Figure
-        build={BUILD}
-        standing={alarmed}
-        pose={pose}
-        coat={SUIT}
-        skin={SKIN}
-        hat="none"
-        hatColor=""
-        props={[]}
-        still={reducedMotion}
-        gaze={gaze}
-        phase={4.1}
-        leftHand={
-          alarmed ? (
-            // Clipboard: board, paper, clip.
-            <group position={[0.04, 0.02, 0.06]} rotation={[-0.5, 0.2, 0]}>
-              <mesh geometry={geo.box(0.22, 0.3, 0.01)}>
-                <meshStandardMaterial color="#8a5a2a" roughness={0.8} />
-              </mesh>
-              <mesh geometry={geo.box(0.19, 0.26, 0.004)} position={[0, -0.01, 0.007]}>
-                <meshStandardMaterial color={PAPER} roughness={0.95} />
-              </mesh>
-              <mesh geometry={geo.box(0.08, 0.025, 0.015)} position={[0, 0.14, 0.01]}>
-                <meshStandardMaterial color="#cfd4d6" metalness={0.9} roughness={0.3} />
-              </mesh>
-            </group>
-          ) : (
-            // Newspaper: two leaves with a crease, the top one on a hinge for the page turn.
-            <group position={[0.1, 0.02, 0.04]} rotation={[reading ? -0.75 : -1.5, 0, 0]}>
-              <mesh geometry={geo.box(0.4, 0.3, 0.004)}>
-                <meshStandardMaterial color={PAPER} roughness={0.95} />
-              </mesh>
-              <mesh geometry={geo.box(0.006, 0.3, 0.008)}>
-                <meshStandardMaterial color="#c9c2b2" roughness={1} />
-              </mesh>
-              <group ref={page} position={[0, 0, 0.004]}>
-                <mesh geometry={geo.box(0.2, 0.3, 0.003)} position={[0.1, 0, 0]}>
+      {/* Own boundary: a model still loading must not suspend the parent, which would hide the
+          whole scene and tear down every drei <Html> root (React then throws on the stale unmount). */}
+      <Suspense fallback={null}>
+        <PackFigure
+          outfit={INSPECTOR_OUTFIT}
+          height={HEIGHT}
+          standing={alarmed}
+          pose={pose}
+          hat="none"
+          hatColor=""
+          props={["glasses"]}
+          still={reducedMotion}
+          gaze={gaze}
+          phase={4.1}
+          leftHand={
+            alarmed ? (
+              // Clipboard: board, paper, clip.
+              <group position={[0.04, 0.02, 0.06]} rotation={[-0.5, 0.2, 0]}>
+                <mesh geometry={geo.box(0.22, 0.3, 0.01)}>
+                  <meshStandardMaterial color="#8a5a2a" roughness={0.8} />
+                </mesh>
+                <mesh geometry={geo.box(0.19, 0.26, 0.004)} position={[0, -0.01, 0.007]}>
                   <meshStandardMaterial color={PAPER} roughness={0.95} />
                 </mesh>
-              </group>
-              {/* Headline bars. */}
-              {[-0.1, 0.1].map((x) => (
-                <mesh key={x} geometry={geo.box(0.14, 0.02, 0.002)} position={[x, 0.1, 0.006]}>
-                  <meshStandardMaterial color="#3a3530" roughness={1} />
+                <mesh geometry={geo.box(0.08, 0.025, 0.015)} position={[0, 0.14, 0.01]}>
+                  <meshStandardMaterial color="#cfd4d6" metalness={0.9} roughness={0.3} />
                 </mesh>
-              ))}
-            </group>
-          )
-        }
-        rightHand={
-          alarmed ? (
-            <group ref={pen}>
-              <mesh geometry={geo.cylinder(0.005, 0.004, 0.14, 8)} position={[0, 0.04, 0.03]} rotation={[0.6, 0, 0.3]}>
-                <meshStandardMaterial color="#1a2a4a" roughness={0.4} />
-              </mesh>
-            </group>
-          ) : undefined
-        }
-      >
-        <Face
-          skin={SKIN}
-          hair="sidepart"
-          hairColor={HAIR}
-          expression={alarmed ? "tight" : "neutral"}
-          brow={alarmed ? -0.3 : 0}
-          browAsym={!alarmed && !reading ? 0.5 : 0}
-          glasses
+              </group>
+            ) : (
+              // Newspaper: two leaves with a crease, the top one on a hinge for the page turn.
+              <group position={[0.1, 0.02, 0.04]} rotation={[reading ? -0.75 : -1.5, 0, 0]}>
+                <mesh geometry={geo.box(0.4, 0.3, 0.004)}>
+                  <meshStandardMaterial color={PAPER} roughness={0.95} />
+                </mesh>
+                <mesh geometry={geo.box(0.006, 0.3, 0.008)}>
+                  <meshStandardMaterial color="#c9c2b2" roughness={1} />
+                </mesh>
+                <group ref={page} position={[0, 0, 0.004]}>
+                  <mesh geometry={geo.box(0.2, 0.3, 0.003)} position={[0.1, 0, 0]}>
+                    <meshStandardMaterial color={PAPER} roughness={0.95} />
+                  </mesh>
+                </group>
+                {/* Headline bars. */}
+                {[-0.1, 0.1].map((x) => (
+                  <mesh key={x} geometry={geo.box(0.14, 0.02, 0.002)} position={[x, 0.1, 0.006]}>
+                    <meshStandardMaterial color="#3a3530" roughness={1} />
+                  </mesh>
+                ))}
+              </group>
+            )
+          }
+          rightHand={
+            alarmed ? (
+              <group ref={pen}>
+                <mesh geometry={geo.cylinder(0.005, 0.004, 0.14, 8)} position={[0, 0.04, 0.03]} rotation={[0.6, 0, 0.3]}>
+                  <meshStandardMaterial color="#1a2a4a" roughness={0.4} />
+                </mesh>
+              </group>
+            ) : undefined
+          }
         />
-      </Figure>
-      {/* Collar, tie, briefcase against the stool leg with the hat on it. */}
-      <group position={[0, alarmed ? 0.04 + 0.4 + 0.38 : 0.76 + 0.2, 0]}>
-        <mesh geometry={geo.torus(0.045, 0.012)} position={[0, 0.54, 0.01]} rotation={[Math.PI / 2 + 0.1, 0, 0]}>
-          <meshStandardMaterial color="#f4efe6" roughness={0.9} />
-        </mesh>
-        <mesh geometry={geo.box(0.03, 0.3, 0.006)} position={[0, 0.38, 0.17]} rotation={[0.05, 0, 0]}>
-          <meshStandardMaterial color="#1a2a4a" roughness={0.9} />
-        </mesh>
-      </group>
+      </Suspense>
+      {/* Briefcase against the stool leg with the hat on it. */}
       <group position={[0.34, 0, -0.05]} rotation={[0, 0.3, 0]}>
         <mesh geometry={geo.box(0.4, 0.3, 0.1)} position={[0, 0.15, 0]} castShadow>
           <meshStandardMaterial color="#6a3a1a" roughness={0.6} />

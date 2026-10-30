@@ -1,8 +1,10 @@
 # Chaos Pub character design
 
-Status: all nine steps of section 12 are built. Covers patrons, the bartender and the health inspector. Scene, lighting and HUD are out of scope (see the polish commit `4631bbf`).
+Status: all nine steps of section 12 are built, and the bodies have since moved from the primitive rig of sections 3 and 4 to Quaternius "Ultimate Modular Men/Women" glTF models (CC0, section 14). The behaviours below (moods, drinking, gaze, reactions, bartender tiers, inspector states) are unchanged; what carries them is now a skinned skeleton. Covers patrons, the bartender and the health inspector. Scene, lighting and HUD are out of scope (see the polish commit `4631bbf`).
 
 Where the build differs from this document:
+
+- Sections 3, 4, 5 (the primitive rig, the face kit, the archetype props) describe the first build. The archetype table still drives skin, hair and coat colours as material tints; faces are the models' own and no longer change with mood, so the posture, the arms and the head carry it (section 14).
 
 - The bartender stands on a 12 cm duckboard. The rig at 1.76 m put his shoulders level with the 1.1 m bar top; on the duckboard the hands rest on the bar the way a real bartender's do. His taps spot moved from x -0.95 to the left tap (x -0.42) so the tap handle is in reach and he does not block the middle stool.
 - The protocol gained `look`, `holding`, `servedAt` and `lastEvent` (section 7 named `look` and `lastEvent`). `holding` and `servedAt` drive the glass on the bar and the first sip. `lastEvent` carries its age in seconds and is present only for its first three seconds, so a reconnect never replays an old beat and the client needs no clock of its own.
@@ -241,3 +243,32 @@ Steps 1 to 3 are a day; 4 to 7 another day; 8 and 9 half a day.
 - No clothing physics; the towel and scarf are rigid parts that rotate.
 - No crowd beyond the five stools. Patrons who arrive when the stools are full stay off-screen, as now.
 - No new textures. Freckles, pearls and stitching are geometry or nothing.
+
+## 14. The model pack (2026-10-30)
+
+The primitive rig still read as amateur next to the finished room, so the bodies are now Quaternius "Ultimate Modular Men" and "Ultimate Modular Women" glTF characters, CC0, 11 outfits, about 33 MB under `web/public/models/quaternius/{men,women}/` with the licence text beside them. All share one 62-bone skeleton and an `Idle_Neutral` clip. The rig's types and behaviours stayed; only the body renderer changed.
+
+### 14.1 Files
+
+- `characters/outfits.ts`: name to outfit. Des wears the men's Worker (hard hat), Len the Farmer, Ade and Gordon Casual_2 (Gordon is bald by tinting the `Hair` material skin colour, since that material is the whole scalp), Tariq Casual_Hoodie, Kwame and Ronnie the Suit (the model's pistol node is dropped), Maggie and Ivy the women's Casual, Priya the women's Suit, Florence the Formal, Bea the Punk, Sheila the women's Worker (`Worker_Yellow` is both the hard hat and the body trim, so it is tinted, not hidden), Nell the Adventurer. Unknown names alternate between the two casual outfits by name hash. Each outfit lists material tints taken from the archetype (skin, hair, coat, hat), so the colour identity of section 5 survives. The bartender is the men's Suit tinted black with a white shirt; the inspector keeps his glasses as a prop.
+- `characters/PackFigure.tsx`: loads an outfit with `useGLTF`, clones the skeleton per figure (`SkeletonUtils.clone`), applies the tints, scales the model to the archetype height and plays the idle clip. Every frame it drives the bones from the `poseDriver` output: head yaw, pitch and tilt on `Head`; lean and rock on `Abdomen`; seated legs (`UpperLeg` -85 degrees, `LowerLeg` +80 degrees); arm aims on `UpperArm` and `LowerArm`. Hand props, the glass and the towel are mounted on bones with `createPortal`.
+- `characters/poseDriver.ts`: the per-frame pose state machine shared by all three characters (moods, sip phases, reactions, gaze), unchanged in behaviour.
+- `Patron.tsx`, `Bartender.tsx`, `Inspector.tsx` compose `PackFigure`; `Figure.tsx`, `Face.tsx` and the prototype `PackPatron.tsx` are gone.
+
+### 14.2 Things the skeleton taught us
+
+- **Animation mixer plus manual bone offsets.** The mixer only rewrites a bone when its track value changes, and `Idle_Neutral`'s `Abdomen` track is constant, so a per-frame `quaternion.multiply(lean)` accumulated until the torso flipped out of view after a few seconds. `PackFigure` keeps a `clipBase` map for the bones it offsets (Head, Abdomen, the four leg bones): each frame it restores the base, runs `mixer.update`, saves the new base, then multiplies the offsets on top.
+- **Bone names.** `GLTFLoader` sanitises node names, so `UpperArm.L` arrives as `UpperArmL`. A `findBone` helper strips the dots.
+- **Sides.** The rig's "left" (side -1, at -x, the viewer's left when the figure faces the camera) is the skeleton's `.R` bone, because the model faces +z. So the rig's left arm drives `UpperArm.R`, the rig's right hand portal sits on `Wrist.L`, and the towel sits on `Shoulder.R`. The bartender therefore serves with the hand on the viewer's right, which is his anatomical left; nobody has minded.
+- **Props stay upright.** A glass parented to a wrist tumbles with it. The hand and towel groups are re-oriented every frame to `wristWorldQ⁻¹ · rootQ`, so props keep the figure's up and the wrist only moves them.
+- **Arm poses were retuned for real arm lengths.** With the elbow bent past 90 degrees, shoulder roll moves the elbow and the hand in opposite directions, so a glass only reaches the mouth with the elbow flared out: sip and drink poses are `shoulderX -0.75, shoulderZ -0.55, elbowX -2.5`. The impatient pose rests the elbows on the bar with the hands at chin height.
+- **Loading and drei `Html`.** A model that has not loaded suspends its component. Without a boundary of its own that suspends the whole Canvas, which hides every sibling, tears down each drei `Html` root mid-render, and then throws `NotFoundError: removeChild` when the stale root unmounts (impeccable flags it as a script error). Each `PackFigure` is wrapped in its own `<Suspense fallback={null}>`, and all outfits are preloaded at module load.
+- **Headless captures.** Under SwiftShader the R3F frame loop starts about 7 s after page load; screenshots taken earlier show the bind pose. The capture scripts wait 14 s.
+
+### 14.3 Dev views
+
+`?close&stool=N` frames one stool from 1.7 m, `?behind` looks over the bartender's shoulder, `?front` faces him from over the bar, `?bartender=pour|serve|drink|slump` forces his action with a beer in hand, `?probe` exposes the scene on `window.__pubScene` for scripted measurement. `?corner`, `?inspector=…` and `?topdown` are as before. All debug cameras switch the drunk camera off.
+
+### 14.4 Verified in screenshots
+
+Five men seated through a full night and the closing screen with two women; Gordon bald, Des in the hard hat, Tariq in the hoodie; glasses on the bar and in hand; the bartender at rest with the towel on the shoulder, pouring, serving across the bar, drinking, slumped; the inspector reading seated and standing with the clipboard and pen; name tags clearing the heads; reduced motion. Built but not captured since the conversion: the tipsy and drunk towel-at-the-elbow tier, every chaos reaction, the walk in and out, the women's outfits up close.

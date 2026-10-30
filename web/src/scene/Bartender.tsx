@@ -1,28 +1,28 @@
-import { useRef, useState } from "react";
+import { useRef, useState, Suspense } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Group, Vector3 } from "three";
 import type { BartenderState } from "@chaos-pub/shared";
 import { servePosition, TAPS_POSITION } from "./layout";
 import { usePub } from "../store";
-import { Figure } from "./characters/Figure";
-import { Face, type Expression } from "./characters/Face";
+import { PackFigure } from "./characters/PackFigure";
+import { BARTENDER_OUTFIT } from "./characters/outfits";
 import { Glass } from "./characters/Glass";
 import { geo, lerpAngle, lerpTo, type ArmPose, type BodyPose } from "./characters/rig";
 
-const BUILD = { torsoR: 0.19, height: 1.76 } as const;
-const SHIRT = "#ece4d6";
-const VEST = "#141414";
-const SKIN = "#c48d63";
-const HAIR = "#3b2a1e";
-const DUCKBOARD = 0.12;
+const HEIGHT = 1.76;
+/** The pack model's hands reach the 1.1 m bar top from a low step; the primitive rig needed 12 cm. */
+const DUCKBOARD = 0.04;
+
+/** Dev aid: `?bartender=pour|serve|drink|slump` holds the bartender in that action for pose tuning. */
+const DEV_ACTION = new URLSearchParams(window.location.search).get("bartender");
 
 const REST: ArmPose = { shoulderX: -0.25, shoulderZ: 0.1, elbowX: -1.95 }; // hands on the inner bar edge
-const TAP_HAND: ArmPose = { shoulderX: -2.3, shoulderZ: 0.45, elbowX: -0.05 }; // left hand on the middle tap's handle
-const UNDER_SPOUT: ArmPose = { shoulderX: -1.2, shoulderZ: 0.65, elbowX: -1.35 }; // right hand holds the glass under the spout
+const TAP_HAND: ArmPose = { shoulderX: -1.05, shoulderZ: 0.25, elbowX: -0.45 }; // left hand on the middle tap's handle
+const UNDER_SPOUT: ArmPose = { shoulderX: -0.6, shoulderZ: 0.35, elbowX: -1.1 }; // right hand holds the glass under the spout
 const SERVE: ArmPose = { shoulderX: -1.15, shoulderZ: 0.05, elbowX: -0.65 }; // right arm extended over the bar
-const DRINK: ArmPose = { shoulderX: -2.15, shoulderZ: 0.6, elbowX: -1.3 }; // glass to the mouth
+const DRINK: ArmPose = { shoulderX: -0.75, shoulderZ: -0.55, elbowX: -2.5 }; // glass to the mouth: elbow flared out so the forearm crosses to the face
 const SLUMP_ARM: ArmPose = { shoulderX: -1.5, shoulderZ: -0.6, elbowX: -0.3 }; // arms spread on the bar
-const FOREHEAD: ArmPose = { shoulderX: -2.95, shoulderZ: 0.35, elbowX: -0.05 }; // hand to the forehead on waking
+const FOREHEAD: ArmPose = { shoulderX: -1.4, shoulderZ: 0.3, elbowX: -2.5 }; // hand to the forehead on waking
 
 /**
  * The bartender on the shared rig (character design section 8). Seen from behind,
@@ -37,6 +37,7 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
   const target = useRef(new Vector3(...TAPS_POSITION));
   const wake = useRef({ wasSlumped: false, until: 0 });
   const [waking, setWaking] = useState(false);
+  const [walking, setWalking] = useState(false);
 
   useFrame(({ clock }, dt) => {
     const g = group.current;
@@ -48,6 +49,8 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
     g.position.lerp(target.current, Math.min(1, dt * speed));
     const dx = target.current.x - g.position.x;
     const dz = target.current.z - g.position.z;
+    const moving = Math.hypot(dx, dz) > 0.06;
+    if (moving !== walking) setWalking(moving);
     if (Math.hypot(dx, dz) > 0.02) g.rotation.y = lerpAngle(g.rotation.y, Math.atan2(dx, dz), dt, 8);
     else g.rotation.y = lerpAngle(g.rotation.y, Math.atan2(g.position.x, g.position.z), dt, 6); // face out over the bar
     // Sway grows with BAC; a stagger step above 85. Nothing under reduced motion.
@@ -67,56 +70,53 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
 
   const band = state.band;
   const tier = band === "wasted" ? 3 : band === "drunk" ? 2 : band === "tipsy" ? 1 : 0;
-  const pouring = state.action === "pouring";
-  const serving = state.action === "serving";
-  const drinking = state.action === "drinking";
+  const pouring = state.action === "pouring" || DEV_ACTION === "pour";
+  const serving = state.action === "serving" || DEV_ACTION === "serve";
+  const drinking = state.action === "drinking" || DEV_ACTION === "drink";
+  const slumped = state.slumped || DEV_ACTION === "slump";
+  const holding = state.holding ?? (DEV_ACTION && DEV_ACTION !== "slump" ? "beer" : null);
 
-  const rightArm: ArmPose = state.slumped ? SLUMP_ARM : waking ? FOREHEAD : drinking ? DRINK : serving ? SERVE : pouring ? UNDER_SPOUT : REST;
-  const leftArm: ArmPose = state.slumped ? SLUMP_ARM : pouring ? TAP_HAND : REST;
+  const rightArm: ArmPose = slumped ? SLUMP_ARM : waking ? FOREHEAD : drinking ? DRINK : serving ? SERVE : pouring ? UNDER_SPOUT : REST;
+  const leftArm: ArmPose = slumped ? SLUMP_ARM : pouring ? TAP_HAND : REST;
   const pose: BodyPose = {
-    lean: state.slumped ? 1.25 : 0.03,
-    headTilt: tier >= 2 && !state.slumped ? 0.14 : 0,
+    lean: slumped ? 1.25 : 0.03,
+    headTilt: tier >= 2 && !slumped ? 0.14 : 0,
     left: leftArm,
     right: rightArm,
   };
-  const expression: Expression = state.slumped ? "open" : tier === 3 ? "open" : tier === 2 ? "smile" : state.action === "idle" ? "neutral" : "smile";
-
   return (
     <group ref={group} position={[...TAPS_POSITION]}>
       {/* Duckboard: the bartender stands 12 cm up so the shoulders clear the 1.1 m bar like a real one's do. */}
       <group ref={sway} position={[0, DUCKBOARD, 0]}>
-        <Figure
-          build={BUILD}
-          standing
-          pose={pose}
-          coat={SHIRT}
-          skin={SKIN}
-          hat="none"
-          hatColor=""
-          props={[]}
-          vest={VEST}
-          rolledSleeves
-          still={reducedMotion}
-          towel={state.slumped ? "none" : tier >= 2 ? "elbow" : "shoulder"}
-          shirtTail={tier >= 1}
-          gaze={serving || pouring ? { yaw: 0, pitch: 0.3 } : "wander"}
-          rightHand={
-            state.holding && !drinking ? (
-              <group position={[0, -0.02, 0.04]} rotation={[pouring ? -0.15 : 0, 0, 0]}>
-                <Glass drink={state.holding} level={pouring ? Math.min(1, state.actionProgress) : 1} />
-              </group>
-            ) : state.holding && drinking ? (
-              <group position={[0, -0.03, 0.03]} rotation={[0.15, 0, 0]}>
-                <Glass drink={state.holding} level={Math.max(0, 1 - state.actionProgress)} />
-              </group>
-            ) : undefined
-          }
-          phase={2.3}
-        >
-          <Face skin={SKIN} hair="crop" hairColor={HAIR} expression={expression} brow={tier >= 2 ? 0.15 : 0} blush={tier >= 1 ? Math.min(1, tier / 2) : 0} lids={state.slumped ? 1 : tier === 3 ? 0.55 : 0} />
-        </Figure>
+        {/* Own boundary: a model still loading must not suspend the parent, which would hide the
+            whole scene and tear down every drei <Html> root (React then throws on the stale unmount). */}
+        <Suspense fallback={null}>
+          <PackFigure
+            outfit={BARTENDER_OUTFIT}
+            height={HEIGHT}
+            standing
+            pose={pose}
+            hat="none"
+            hatColor=""
+            props={[]}
+            still={reducedMotion}
+            walking={walking}
+            towel={slumped ? "none" : tier >= 2 ? "elbow" : "shoulder"}
+            gaze={serving || pouring ? { yaw: 0, pitch: 0.3 } : "wander"}
+            rightHand={
+              holding && !drinking ? (
+                <group rotation={[pouring ? -0.15 : 0, 0, 0]}>
+                  <Glass drink={holding} level={pouring ? Math.min(1, state.actionProgress) : 1} />
+                </group>
+              ) : holding && drinking ? (
+                <Glass drink={holding} level={Math.max(0, 1 - state.actionProgress)} />
+              ) : undefined
+            }
+            phase={2.3}
+          />
+        </Suspense>
         {/* The towel on the floor while slumped. */}
-        {state.slumped && (
+        {slumped && (
           <mesh geometry={geo.box(0.22, 0.02, 0.16)} position={[-0.35, 0.01, -0.1]} rotation={[0, 0.5, 0]}>
             <meshStandardMaterial color="#d9d2c0" roughness={1} />
           </mesh>

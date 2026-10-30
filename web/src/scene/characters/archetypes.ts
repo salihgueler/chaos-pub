@@ -1,5 +1,7 @@
 import type { Hat } from "@chaos-pub/shared";
-import type { HairStyle } from "./Face";
+
+/** Kept from the primitive rig for the archetype table; the pack heads carry their own hair mesh. */
+export type HairStyle = "crop" | "sidepart" | "bob" | "tiedback" | "bald";
 
 export type Prop =
   | "pearls"

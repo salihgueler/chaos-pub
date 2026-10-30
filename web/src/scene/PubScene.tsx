@@ -7,7 +7,6 @@ import { Bar } from "./Bar";
 import { Pendant } from "./Pendant";
 import { Stools } from "./Stools";
 import { Patron } from "./Patron";
-import { PackPatron } from "./PackPatron";
 import { Bartender } from "./Bartender";
 import { Ticket } from "./Ticket";
 import { Spills } from "./Spills";
@@ -18,6 +17,7 @@ import { Inspector, WallLamps } from "./Inspector";
 import { ROOM } from "./theme";
 import { seatPosition } from "./layout";
 import { usePub } from "../store";
+import { SceneProbe } from "../dev/SceneProbe";
 
 const PARAMS = new URLSearchParams(window.location.search);
 const DEBUG_TOPDOWN = PARAMS.has("topdown");
@@ -27,14 +27,18 @@ const DEBUG_CORNER = PARAMS.has("corner");
 const FORCED_ALARM = PARAMS.get("inspector");
 const ALARM_STATES: readonly AlarmState[] = ["OK", "ALARM", "INSUFFICIENT_DATA", "UNKNOWN"];
 const forcedAlarm: AlarmState | null = ALARM_STATES.find((s) => s === FORCED_ALARM) ?? null;
-/** `?pack` puts the Quaternius prototype on a stool (`&stool=N`, default 3); `&close` frames that stool. */
-const DEBUG_PACK = PARAMS.has("pack");
-const PACK_STOOL = Number.parseInt(PARAMS.get("stool") ?? "3", 10);
+/** `?close&stool=N` frames one stool from inside the horseshoe, for checking a character up close. */
 const DEBUG_CLOSE = PARAMS.has("close");
-const closeAt = seatPosition(Number.isFinite(PACK_STOOL) ? PACK_STOOL : 3);
+const DEBUG_PROBE = PARAMS.has("probe");
+/** `?behind`: camera behind the bartender's left shoulder, looking at the taps. */
+const DEBUG_BEHIND = PARAMS.has("behind");
+/** `?front`: camera over the bar in front of the bartender, looking back at him. */
+const DEBUG_FRONT = PARAMS.has("front");
+const CLOSE_STOOL = Number.parseInt(PARAMS.get("stool") ?? "3", 10);
+const closeAt = seatPosition(Number.isFinite(CLOSE_STOOL) ? CLOSE_STOOL : 3);
 // Stand inside the horseshoe on the line from the centre to the stool, 1.6 m back from it.
 const closeLen = Math.hypot(closeAt[0], closeAt[2]);
-const closeFrom: readonly [number, number, number] = [(closeAt[0] / closeLen) * (closeLen - 1.0), 0, (closeAt[2] / closeLen) * (closeLen - 1.0)];
+const closeFrom: readonly [number, number, number] = [(closeAt[0] / closeLen) * (closeLen - 1.7), 0, (closeAt[2] / closeLen) * (closeLen - 1.7)];
 
 interface Props {
   readonly send: (message: ClientMessage) => void;
@@ -67,11 +71,15 @@ export function PubScene({ send }: Props): React.JSX.Element {
           : DEBUG_CORNER
             ? { position: [0.4, 1.7, 0.8], fov: 45, near: 0.1, far: 40 }
             : DEBUG_CLOSE
-              ? { position: [closeFrom[0], 1.55, closeFrom[2]], fov: 40, near: 0.1, far: 40 }
+              ? { position: [closeFrom[0], 1.6, closeFrom[2]], fov: 45, near: 0.1, far: 40 }
+              : DEBUG_BEHIND
+                ? { position: [0.3, 1.75, -0.1], fov: 50, near: 0.1, far: 40 }
+                : DEBUG_FRONT
+                  ? { position: [-0.25, 1.8, -2.2], fov: 60, near: 0.1, far: 40 }
               : { position: [...ROOM.camera.position], fov: ROOM.camera.fov, near: 0.1, far: 40 }
       }
       onCreated={({ camera }) =>
-        DEBUG_TOPDOWN ? camera.lookAt(0, 0, 0) : DEBUG_CORNER ? camera.lookAt(2.3, 1.2, 1.9) : DEBUG_CLOSE ? camera.lookAt(closeAt[0], 1.3, closeAt[2]) : camera.lookAt(...ROOM.camera.lookAt)
+        DEBUG_TOPDOWN ? camera.lookAt(0, 0, 0) : DEBUG_CORNER ? camera.lookAt(2.3, 1.2, 1.9) : DEBUG_CLOSE ? camera.lookAt(closeAt[0], 1.3, closeAt[2]) : DEBUG_BEHIND ? camera.lookAt(-0.5, 1.1, -2.3) : DEBUG_FRONT ? camera.lookAt(-0.42, 1.25, -1.25) : camera.lookAt(...ROOM.camera.lookAt)
       }
       style={{ position: "absolute", inset: 0, background: "#120c08" }}
     >
@@ -89,21 +97,22 @@ export function PubScene({ send }: Props): React.JSX.Element {
       <pointLight position={[2.85, 2.15, 0.8]} color="#f0a070" intensity={2.5} distance={7} decay={2} />
       {/* Back-bar glow so the bottles and mirror read against the wall. */}
       <pointLight position={[0, 1.5, -3.2]} color="#ffc98a" intensity={2.2} distance={4} decay={2} />
+      {/* Soft fill from over the bar centre so the patrons' faces are lit from the front, not only from above. */}
+      <pointLight position={[0, 2.0, -0.6]} color="#ffd9b0" intensity={2.4} distance={5} decay={2} />
       <SoftShadows size={18} samples={12} focus={0.6} />
+      {DEBUG_PROBE && <SceneProbe />}
       <Room />
       <Bar />
       <Stools />
       <Pendant />
-      {!DEBUG_TOPDOWN && !DEBUG_CORNER && <DrunkCamera />}
+      {!DEBUG_TOPDOWN && !DEBUG_CORNER && !DEBUG_CLOSE && !DEBUG_BEHIND && !DEBUG_FRONT && <DrunkCamera />}
       {snapshot && <Bartender state={snapshot.bartender} />}
       {snapshot && <Spills spills={snapshot.spills} />}
       <Chalkboards />
       <WallLamps />
       <PolaroidWall frames={snapshot?.wall ?? []} />
       {snapshot && <Inspector alarm={forcedAlarm ?? snapshot.cloudwatch.alarm} reason={snapshot.cloudwatch.alarmReason} />}
-      {snapshot?.patrons.map((p) =>
-        DEBUG_PACK && p.seat === PACK_STOOL ? <PackPatron key={p.id} patron={p} /> : <Patron key={p.id} patron={p} onClick={onPatronClick} quiet={snapshot.closing !== null} />,
-      )}
+      {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} quiet={snapshot.closing !== null} />)}
       {snapshot?.ticket && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} />}
     </Canvas>
   );

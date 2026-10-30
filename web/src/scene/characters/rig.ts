@@ -84,7 +84,7 @@ export interface BodyPose {
 export const POSES: Readonly<Record<"waiting" | "content" | "impatient" | "leaving" | "wave", BodyPose>> = {
   waiting: { lean: 0.04, headTilt: 0, left: { shoulderX: -0.55, shoulderZ: 0.12, elbowX: -1.05 }, right: { shoulderX: -0.55, shoulderZ: 0.12, elbowX: -1.05 } },
   content: { lean: 0.2, headTilt: 0.05, left: { shoulderX: -0.95, shoulderZ: 0.2, elbowX: -1.5 }, right: { shoulderX: -0.75, shoulderZ: 0.1, elbowX: -1.9 } },
-  impatient: { lean: -0.04, headTilt: -0.1, left: { shoulderX: -0.35, shoulderZ: 0.45, elbowX: -2.3 }, right: { shoulderX: -0.35, shoulderZ: 0.45, elbowX: -2.3 } },
+  impatient: { lean: -0.04, headTilt: -0.1, left: { shoulderX: -0.5, shoulderZ: 0.3, elbowX: -1.7 }, right: { shoulderX: -0.5, shoulderZ: 0.3, elbowX: -1.7 } }, // elbows on the bar, hands at chin height
   leaving: { lean: 0, headTilt: 0, left: { shoulderX: 0.05, shoulderZ: 0.08, elbowX: -0.2 }, right: { shoulderX: 0.05, shoulderZ: 0.08, elbowX: -0.2 } },
   wave: { lean: 0, headTilt: 0.08, left: { shoulderX: 0.05, shoulderZ: 0.08, elbowX: -0.2 }, right: { shoulderX: -2.6, shoulderZ: 0.5, elbowX: -0.6 } },
 };
