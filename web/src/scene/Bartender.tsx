@@ -48,7 +48,7 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
   const holding = state.holding;
 
   return (
-    <group ref={group} position={[...TAPS_POSITION]} scale={0.92}>
+    <group ref={group} position={[...TAPS_POSITION]} scale={0.84}>
       <group ref={body}>
         <mesh position={[0, 0.45, 0]} castShadow>
           <cylinderGeometry args={[0.17, 0.2, 0.9, 10]} />

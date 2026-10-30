@@ -51,7 +51,9 @@ export function Hud({ send }: Props): React.JSX.Element {
     <div className="hud">
       <section className="hud__panel hud__panel--top-left" aria-label="Clock and till">
         <div className="hud__clock">{snapshot ? clockLabel(snapshot.clockMinutes) : "--:--"}</div>
-        <div className="hud__till">£{(snapshot?.till ?? 0).toFixed(2)}</div>
+        <div className="hud__till">
+          <span className="hud__till-label">till</span>£{(snapshot?.till ?? 0).toFixed(2)}
+        </div>
         {snapshot?.nightOver && <div className="hud__closed">Closing time</div>}
       </section>
 
@@ -59,20 +61,22 @@ export function Hud({ send }: Props): React.JSX.Element {
         <div className={`hud__status hud__status--${connection}`}>
           <span className="hud__dot" aria-hidden="true" />
           {connection === "open" ? "connected" : connection}
+          {boothOn && !snapshot?.closing && (
+            <span className="hud__chip" title="Autopilot bartender; a new night starts 15 s after closing (?booth=1)">
+              booth
+            </span>
+          )}
         </div>
-        {hello && (
-          <div className="hud__meta">
-            AWS Emulator {hello.emulator.build} on :{hello.emulator.port}
-          </div>
-        )}
+        {hello && <div className="hud__meta">AWS Emulator {hello.emulator.build} on :{hello.emulator.port}</div>}
         {snapshot && (
           <div className="hud__meta" title="ApproximateNumberOfMessages / NotVisible on the orders queue">
-            queue {snapshot.queueDepth} waiting · {snapshot.queueInFlight} in flight
+            <span className="hud__meta-num">{snapshot.queueDepth}</span> waiting · <span className="hud__meta-num">{snapshot.queueInFlight}</span> in flight
           </div>
         )}
       </section>
 
       <aside className="hud__panel hud__panel--bac" aria-label="Bartender blood alcohol">
+        <div className="hud__panel-title">BAC</div>
         <div className="bac">
           <div className="bac__track" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={bac} aria-label="BAC">
             <div className={`bac__fill bac__fill--${snapshot?.bartender.band ?? "sober"}`} style={{ height: `${bac}%` }} />
@@ -89,7 +93,7 @@ export function Hud({ send }: Props): React.JSX.Element {
       </aside>
 
       <aside className="hud__panel hud__panel--metrics" aria-label="Scoreboard, read from CloudWatch">
-        <div className="metrics__title" title="GetMetricStatistics sums over the last minute; the in-memory count is in brackets when it differs">
+        <div className="hud__panel-title" title="GetMetricStatistics sums over the last minute; the in-memory count is in brackets when it differs">
           CloudWatch <span className={`inspector-dot inspector-dot--${snapshot?.cloudwatch.alarm ?? "UNKNOWN"}`} aria-label={`inspector ${snapshot?.cloudwatch.alarm ?? "unknown"}`} />
         </div>
         <dl className="metrics">
@@ -122,8 +126,6 @@ export function Hud({ send }: Props): React.JSX.Element {
           Happy hour · ales and wine half price until {clockLabel(snapshot.happyHour.endsAt)}
         </div>
       )}
-
-      {boothOn && !snapshot?.closing && <div className="booth-badge" title="Autopilot bartender; a new night starts 15 s after closing (?booth=1)">booth mode</div>}
 
       {snapshot?.closing && <Closing summary={snapshot.closing} nextNightIn={snapshot.booth?.on ? snapshot.booth.nextNightIn : null} />}
 
@@ -165,6 +167,7 @@ export function Hud({ send }: Props): React.JSX.Element {
         <button type="button" className="hud__button" disabled={!ready || !payer} onClick={() => payer && send({ type: "settle", patronId: payer.id })} title={payer ? `Settle ${payer.name}'s tab` : "Nobody is asking for the bill"}>
           Settle{payer ? ` ${payer.name}` : ""} <kbd>click</kbd>
         </button>
+        <span className="actions__divider" aria-hidden="true" />
         <button type="button" className="hud__button hud__button--quiet" disabled={connection !== "open" || !idle} onClick={() => send({ type: "drinkWater" })} title={`Water: BAC -20, costs 2 seconds. Prices: beer £${PRICES.beer.toFixed(2)}, wine £${PRICES.wine.toFixed(2)}, cola £${PRICES.cola.toFixed(2)}.`}>
           Water <kbd>W</kbd>
         </button>
@@ -177,8 +180,9 @@ export function Hud({ send }: Props): React.JSX.Element {
         >
           Happy hour <kbd>H</kbd>
         </button>
-        <button type="button" className="hud__button hud__button--quiet" onClick={toggleMute} aria-pressed={!muted} title="Clinks, pours, a glass breaking, the happy hour bell. Off by default.">
-          {muted ? "Sound off" : "Sound on"} <kbd>M</kbd>
+        <button type="button" className="hud__button hud__button--quiet hud__button--icon" onClick={toggleMute} aria-pressed={!muted} aria-label={muted ? "Sound off, press M to turn on" : "Sound on, press M to mute"} title="Clinks, pours, a glass breaking, the happy hour bell. Off by default.">
+          <SoundGlyph muted={muted} />
+          <kbd>M</kbd>
         </button>
       </section>
       )}
@@ -194,6 +198,15 @@ export function Hud({ send }: Props): React.JSX.Element {
       </div>
       )}
     </div>
+  );
+}
+
+function SoundGlyph({ muted }: { readonly muted: boolean }): React.JSX.Element {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 10v4h3l4 4V6L7 10z" />
+      {muted ? <path d="M16 9l5 6M21 9l-5 6" /> : <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />}
+    </svg>
   );
 }
 

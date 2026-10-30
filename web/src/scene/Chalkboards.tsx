@@ -33,7 +33,7 @@ export function Chalkboards(): React.JSX.Element {
   return (
     <group>
       {/* Menu: back wall, left of the mirror, where the bartender-side camera can read it. */}
-      <group position={[-2.05, 2.1, -halfD + 0.14]}>
+      <group position={[-2.35, 2.7, -halfD + 0.14]}>
       <Html transform distanceFactor={1.9} zIndexRange={[4, 0]} style={{ pointerEvents: "none" }}>
         <div className={`chalk chalk--menu ${happy ? "chalk--happy" : ""}`}>
           <div className="chalk__title">{chalk("ALES...", drunk)}</div>
@@ -47,7 +47,7 @@ export function Chalkboards(): React.JSX.Element {
       </Html>
       </group>
       {/* Notice, back wall above the mirror. */}
-      <group position={[0, 2.62, -halfD + 0.14]}>
+      <group position={[0, 2.95, -halfD + 0.14]}>
       <Html transform distanceFactor={2.4} zIndexRange={[4, 0]} style={{ pointerEvents: "none" }}>
         <div className={`chalk chalk--notice ${happy ? "chalk--happy" : ""}`}>
           {happy ? "HAPPY HOUR  ·  half price ales & wine" : chalk("CHAOS PUB  ·  FIFO ALE  ·  TAB HOUSE", drunk)}
