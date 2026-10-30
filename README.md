@@ -31,6 +31,7 @@ Other commands:
 | `npm run night -- --seed 42` | a reproducible night: same patrons, same arrivals, same orders |
 | `PUB_NIGHT_SECONDS=90 npm run dev` | a shorter night (default 240 seconds) |
 | `PUB_OFFER_SECONDS=4 npm run dev` | "one for yourself" every 4 seconds instead of 25, to see the drunk tiers quickly |
+| open `http://127.0.0.1:5173/?corner&inspector=ALARM` | dev views: `corner` frames the inspector; `inspector=OK|ALARM|INSUFFICIENT_DATA` forces his pose on the client; `topdown` is the layout camera |
 | open `http://127.0.0.1:5173/?booth=1` | booth mode: the bartender plays itself and a new night starts 15 s after closing; `PUB_BOOTH=1` on the server does the same without the query |
 | `./node_modules/.bin/impeccable detect http://127.0.0.1:5173/` | the HUD audit the PRD requires; 0 findings on the live game |
 | `npm test` | unit tests plus integration tests that start their own emulator on a free port |

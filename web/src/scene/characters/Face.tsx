@@ -21,6 +21,8 @@ export interface FaceProps {
   /** Pupil offset, -1..1 each; the head turns too, this is the last few degrees. */
   readonly gazeX?: number;
   readonly gazeY?: number;
+  /** One brow up, the other down (radians added to the left, subtracted from the right): the puzzled look. */
+  readonly browAsym?: number;
 }
 
 const EYE_WHITE = "#f4efe6";
@@ -83,7 +85,7 @@ function FaceInner(p: FaceProps): React.JSX.Element {
             </mesh>
           )}
           {/* Brow: rotated around z so inner or outer end drops. */}
-          <mesh geometry={geo.box(0.046, 0.008, 0.006)} position={[0, browY - eyeY + (p.brow < 0 ? -0.004 : 0), 0.003]} rotation={[0, 0, -s * p.brow]}>
+          <mesh geometry={geo.box(0.046, 0.008, 0.006)} position={[0, browY - eyeY + (p.brow < 0 ? -0.004 : 0) + s * -1 * (p.browAsym ?? 0) * 0.03, 0.003]} rotation={[0, 0, -s * p.brow + (p.browAsym ?? 0) * 0.5]}>
             <meshStandardMaterial color={p.hairColor} roughness={0.9} />
           </mesh>
           {blush > 0 && (

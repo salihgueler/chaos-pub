@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { Canvas } from "@react-three/fiber";
 import { Html, SoftShadows } from "@react-three/drei";
-import type { ClientMessage, PatronState } from "@chaos-pub/shared";
+import type { AlarmState, ClientMessage, PatronState } from "@chaos-pub/shared";
 import { Room } from "./Room";
 import { Bar } from "./Bar";
 import { Pendant } from "./Pendant";
@@ -17,7 +17,14 @@ import { Inspector, WallLamps } from "./Inspector";
 import { ROOM } from "./theme";
 import { usePub } from "../store";
 
-const DEBUG_TOPDOWN = new URLSearchParams(window.location.search).has("topdown");
+const PARAMS = new URLSearchParams(window.location.search);
+const DEBUG_TOPDOWN = PARAMS.has("topdown");
+/** `?corner` frames the inspector's corner from the bar, for checking the alarm poses. */
+const DEBUG_CORNER = PARAMS.has("corner");
+/** `?inspector=ALARM` (or OK, INSUFFICIENT_DATA) forces the inspector's pose; the real alarm takes four walkouts. */
+const FORCED_ALARM = PARAMS.get("inspector");
+const ALARM_STATES: readonly AlarmState[] = ["OK", "ALARM", "INSUFFICIENT_DATA", "UNKNOWN"];
+const forcedAlarm: AlarmState | null = ALARM_STATES.find((s) => s === FORCED_ALARM) ?? null;
 
 interface Props {
   readonly send: (message: ClientMessage) => void;
@@ -44,8 +51,14 @@ export function PubScene({ send }: Props): React.JSX.Element {
       shadows
       dpr={[1, 2]}
       gl={{ antialias: true, toneMappingExposure: 0.95 }}
-      camera={DEBUG_TOPDOWN ? { position: [0, 3.3, 0.01], fov: 100, near: 0.1, far: 40 } : { position: [...ROOM.camera.position], fov: ROOM.camera.fov, near: 0.1, far: 40 }}
-      onCreated={({ camera }) => (DEBUG_TOPDOWN ? camera.lookAt(0, 0, 0) : camera.lookAt(...ROOM.camera.lookAt))}
+      camera={
+        DEBUG_TOPDOWN
+          ? { position: [0, 3.3, 0.01], fov: 100, near: 0.1, far: 40 }
+          : DEBUG_CORNER
+            ? { position: [0.4, 1.7, 0.8], fov: 45, near: 0.1, far: 40 }
+            : { position: [...ROOM.camera.position], fov: ROOM.camera.fov, near: 0.1, far: 40 }
+      }
+      onCreated={({ camera }) => (DEBUG_TOPDOWN ? camera.lookAt(0, 0, 0) : DEBUG_CORNER ? camera.lookAt(2.3, 1.2, 1.9) : camera.lookAt(...ROOM.camera.lookAt))}
       style={{ position: "absolute", inset: 0, background: "#120c08" }}
     >
       {/* Workaround, drei 10.7.9 with React 19.3: the FIRST <Html> mounted in a Canvas never commits
@@ -67,14 +80,14 @@ export function PubScene({ send }: Props): React.JSX.Element {
       <Bar />
       <Stools />
       <Pendant />
-      {!DEBUG_TOPDOWN && <DrunkCamera />}
+      {!DEBUG_TOPDOWN && !DEBUG_CORNER && <DrunkCamera />}
       {snapshot && <Bartender state={snapshot.bartender} />}
       {snapshot && <Spills spills={snapshot.spills} />}
       <Chalkboards />
       <WallLamps />
       <PolaroidWall frames={snapshot?.wall ?? []} />
-      {snapshot && <Inspector alarm={snapshot.cloudwatch.alarm} reason={snapshot.cloudwatch.alarmReason} />}
-      {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} />)}
+      {snapshot && <Inspector alarm={forcedAlarm ?? snapshot.cloudwatch.alarm} reason={snapshot.cloudwatch.alarmReason} />}
+      {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} quiet={snapshot.closing !== null} />)}
       {snapshot?.ticket && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} />}
     </Canvas>
   );

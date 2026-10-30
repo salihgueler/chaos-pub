@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import type { Group } from "three";
-import type { Drink, Hat } from "@chaos-pub/shared";
+import type { Drink, Hat, PatronReaction } from "@chaos-pub/shared";
 import { frame, geo, lerpTo, POSES, RIG, type ArmPose, type BodyPose, type Build } from "./rig";
 import type { Prop } from "./archetypes";
 import { Glass } from "./Glass";
 import { PALETTE } from "../theme";
+
+/** Palms up, elbows bent, arms a little out: the shrug. */
+const SHRUG_ARM: ArmPose = { shoulderX: -0.3, shoulderZ: -0.45, elbowX: -1.9 };
+/** The wrong glass held out at arm's length toward the bartender. */
+const HOLD_OUT_ARM: ArmPose = { shoulderX: -1.35, shoulderZ: 0.1, elbowX: -0.35 };
 
 /** Where the head turns: a yaw/pitch in radians, or a slow seeded wander around the room. */
 export type Gaze = { readonly yaw: number; readonly pitch: number } | "wander";
@@ -52,6 +57,10 @@ export interface FigureProps {
   /** Right arm override from the owner (bartender actions); wins over the mood pose, loses to a sip. */
   readonly rightArm?: ArmPose;
   readonly leftArm?: ArmPose;
+  /** What the left hand holds (overrides the archetype prop in that hand). */
+  readonly leftHand?: ReactNode;
+  /** A chaos reaction in progress, with its age in seconds (character design 6.5). */
+  readonly reaction?: { readonly kind: PatronReaction; readonly age: number } | null;
 }
 
 const BRASS = PALETTE.brass;
@@ -91,9 +100,50 @@ export function Figure(p: FigureProps): React.JSX.Element {
     const k = 5;
     const breathe = p.still ? 0 : Math.sin(t * 1.3) * 0.012;
     const shift = p.still ? 0 : Math.sin(t * 0.45) * 0.02;
+
+    // Reaction overrides (character design 6.5). Age comes from the server, so a reconnect
+    // never replays an old beat; the shapes here are short and ease back through the lerps.
+    const rx = p.reaction ?? null;
+    const age = rx?.age ?? 99;
+    let lean = p.pose.lean;
+    let rock = shift;
+    let headPitchOverride: number | null = null;
+    let headTilt = p.pose.headTilt;
+    let armOverride: { left?: ArmPose; right?: ArmPose } = {};
+    if (rx) {
+      switch (rx.kind) {
+        case "flinch":
+          if (age < 0.45) lean = -0.14;
+          break;
+        case "laugh":
+          if (age < 1.6) rock = Math.sin(clock.elapsedTime * 9) * 0.05;
+          break;
+        case "leanBack":
+          if (age < 0.8) lean = -0.16;
+          break;
+        case "gasp":
+          if (age < 1.2) headPitchOverride = -0.08;
+          break;
+        case "shrug":
+          if (age < 0.9) {
+            armOverride = { left: SHRUG_ARM, right: SHRUG_ARM };
+            headTilt = 0.12;
+          }
+          break;
+        case "wrongDrink":
+          if (age < 1.6) {
+            armOverride = { right: HOLD_OUT_ARM };
+            headTilt = -0.16;
+          }
+          break;
+        case "stare":
+          break;
+      }
+    }
+
     if (torso.current) {
-      torso.current.rotation.x = lerpTo(torso.current.rotation.x, p.pose.lean, dt, k);
-      torso.current.rotation.z = lerpTo(torso.current.rotation.z, shift, dt, 2);
+      torso.current.rotation.x = lerpTo(torso.current.rotation.x, lean, dt, rx ? 9 : k);
+      torso.current.rotation.z = lerpTo(torso.current.rotation.z, rock, dt, rx ? 10 : 2);
       torso.current.position.y = f.hipTop + breathe;
     }
 
@@ -127,9 +177,9 @@ export function Figure(p: FigureProps): React.JSX.Element {
         }
       }
     }
-    const rightTarget: ArmPose = sp.phase === "reach" || sp.phase === "lower" ? REACH_ARM : sp.phase === "lift" || sp.phase === "hold" ? SIP_ARM : (p.rightArm ?? p.pose.right);
-    const leftTarget: ArmPose = p.leftArm ?? p.pose.left;
-    const armK = sp.phase === "none" ? k : 7;
+    const rightTarget: ArmPose = sp.phase === "reach" || sp.phase === "lower" ? REACH_ARM : sp.phase === "lift" || sp.phase === "hold" ? SIP_ARM : (armOverride.right ?? p.rightArm ?? p.pose.right);
+    const leftTarget: ArmPose = armOverride.left ?? p.leftArm ?? p.pose.left;
+    const armK = sp.phase === "none" && !armOverride.left && !armOverride.right ? k : 7;
 
     // Head: gaze yaw and pitch, plus the pose tilt; the mouth tips back a little at the top of a sip.
     if (head.current) {
@@ -144,9 +194,10 @@ export function Figure(p: FigureProps): React.JSX.Element {
         pitch = p.gaze.pitch;
       }
       if (sp.phase === "hold") pitch = -0.25;
+      if (headPitchOverride !== null) pitch = headPitchOverride;
       head.current.rotation.y = lerpTo(head.current.rotation.y, Math.max(-0.7, Math.min(0.7, yaw)), dt, 3);
       head.current.rotation.x = lerpTo(head.current.rotation.x, pitch, dt, 3);
-      head.current.rotation.z = lerpTo(head.current.rotation.z, p.pose.headTilt, dt, k);
+      head.current.rotation.z = lerpTo(head.current.rotation.z, headTilt, dt, k);
     }
 
     const arms: [Group | null, Group | null, ArmPose, number, number][] = [
@@ -215,7 +266,7 @@ export function Figure(p: FigureProps): React.JSX.Element {
     </group>
   );
 
-  const leftHolds = has("newspaper") ? (
+  const leftHolds = p.leftHand ?? (has("newspaper") ? (
     <mesh geometry={geo.box(0.04, 0.04, 0.22)} position={[0, 0, 0.06]} rotation={[0, 0, 0.2]}>
       <meshStandardMaterial color="#d8d2c4" roughness={1} />
     </mesh>
@@ -223,7 +274,7 @@ export function Figure(p: FigureProps): React.JSX.Element {
     <mesh geometry={geo.box(0.07, 0.14, 0.008)} position={[0, 0.06, 0.03]} rotation={[-0.5, 0, 0]}>
       <meshStandardMaterial color="#111" roughness={0.3} metalness={0.4} />
     </mesh>
-  ) : null;
+  ) : null);
 
   return (
     <group>

@@ -49,6 +49,9 @@ export function Hud({ send }: Props): React.JSX.Element {
 
   return (
     <div className="hud">
+      {/* The closing card covers the whole view, so the panels under it come down with it. */}
+      {!closed && (
+      <>
       <section className="hud__panel hud__panel--top-left" aria-label="Clock and till">
         <div className="hud__clock">{snapshot ? clockLabel(snapshot.clockMinutes) : "--:--"}</div>
         <div className="hud__till">
@@ -120,6 +123,8 @@ export function Hud({ send }: Props): React.JSX.Element {
         </dl>
         {snapshot?.cloudwatch.alarm === "ALARM" && <div className="metrics__alarm">Inspector: too many walkouts</div>}
       </aside>
+      </>
+      )}
 
       {snapshot?.happyHour.active && !closed && (
         <div className="happy" role="status">

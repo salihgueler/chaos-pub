@@ -1,7 +1,8 @@
 import { memo } from "react";
 import { Html } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
-import type { Drink, PatronState } from "@chaos-pub/shared";
+import type { Drink, PatronReaction, PatronState } from "@chaos-pub/shared";
+import { Glass } from "./characters/Glass";
 import { seatPosition, servePosition, TAPS_POSITION } from "./layout";
 import { ROOM } from "./theme";
 import { usePub } from "../store";
@@ -50,6 +51,8 @@ export function DrinkGlyph({ drink, size = 18 }: { readonly drink: Drink; readon
 interface Props {
   readonly patron: PatronState;
   readonly onClick: (patron: PatronState) => void;
+  /** Closing time: the card covers the view, so the DOM tags come down. */
+  readonly quiet?: boolean;
 }
 
 /**
@@ -57,20 +60,27 @@ interface Props {
  * posture from mood, face from mood and patience. Legs and the lower body sit
  * behind the bar from the camera; the head and shoulders do the acting.
  */
-function PatronInner({ patron, onClick }: Props): React.JSX.Element {
+function PatronInner({ patron, onClick, quiet = false }: Props): React.JSX.Element {
   const [x, , z] = seatPosition(patron.seat);
   const facing = Math.atan2(-x, -z); // local +z points at the centre of the horseshoe
   const look = archetypeFor(patron.name, patron.coat, patron.hat);
   const standing = patron.mood === "leaving";
   const pose = standing && patron.owed === 0 ? POSES.wave : POSES[patron.mood];
   const cross = patron.bubble?.red ?? false;
-  const expression: Expression = patron.mood === "content" ? "smile" : patron.mood === "impatient" ? (cross ? "open" : "frown") : patron.mood === "leaving" ? "smile" : "neutral";
-  const brow = patron.mood === "content" ? 0.25 : patron.mood === "impatient" ? -0.35 : 0;
+  const rx = patron.lastEvent;
+  const reacting = (kind: PatronReaction, upto: number): boolean => rx !== null && rx.kind === kind && rx.age < upto;
+  const expression: Expression =
+    reacting("laugh", 1.6) || reacting("gasp", 1.2) ? "open"
+    : reacting("wrongDrink", 1.6) ? "tight"
+    : patron.mood === "content" ? "smile" : patron.mood === "impatient" ? (cross ? "open" : "frown") : patron.mood === "leaving" ? "smile" : "neutral";
+  const brow = reacting("flinch", 0.45) || reacting("gasp", 1.2) ? 0.4 : patron.mood === "content" ? 0.25 : patron.mood === "impatient" ? -0.35 : 0;
+  const browAsym = reacting("wrongDrink", 1.6) || reacting("shrug", 0.9) ? 0.5 : 0;
   const click = (e: ThreeEvent<MouseEvent>): void => {
     e.stopPropagation();
     onClick(patron);
   };
   const headY = frame(look, standing).headY;
+  const reducedMotion = usePub((s) => s.reducedMotion);
 
   // Gaze (character design 6.4): the server says what to look at, the client works out the angle.
   // Select a primitive: returning servePosition()'s fresh array from the selector made
@@ -109,6 +119,15 @@ function PatronInner({ patron, onClick }: Props): React.JSX.Element {
         gaze={gaze}
         drink={patron.holding}
         drinkKey={patron.servedAt}
+        reaction={rx}
+        still={reducedMotion}
+        rightHand={
+          reacting("wrongDrink", 1.6) && patron.bubble ? (
+            <group position={[0, -0.03, 0.03]} rotation={[0.3, 0, 0]}>
+              <Glass drink={patron.bubble.drink === "wine" ? "beer" : "wine"} level={1} />
+            </group>
+          ) : undefined
+        }
       >
         <Face
           skin={look.skin}
@@ -116,6 +135,7 @@ function PatronInner({ patron, onClick }: Props): React.JSX.Element {
           hairColor={look.hairColor}
           expression={expression}
           brow={brow}
+          browAsym={browAsym}
           gazeX={gazeX}
           gazeY={gazeY}
           glasses={look.props.includes("glasses")}
@@ -124,6 +144,7 @@ function PatronInner({ patron, onClick }: Props): React.JSX.Element {
         />
       </Figure>
       {/* Name tag and speech bubble as DOM overlays anchored above the head. */}
+      {!quiet && (
       <Html position={[0, headY + 0.24, 0]} center distanceFactor={6} zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
         <div className="tag">
           <div className="tag__name">{patron.name}</div>
@@ -140,6 +161,7 @@ function PatronInner({ patron, onClick }: Props): React.JSX.Element {
           )}
         </div>
       </Html>
+      )}
     </group>
   );
 }
@@ -149,6 +171,7 @@ export const Patron = memo(
   PatronInner,
   (a, b) =>
     a.onClick === b.onClick &&
+    a.quiet === b.quiet &&
     a.patron.id === b.patron.id &&
     a.patron.mood === b.patron.mood &&
     a.patron.wantsToPay === b.patron.wantsToPay &&
@@ -158,5 +181,13 @@ export const Patron = memo(
     a.patron.bubble?.red === b.patron.bubble?.red &&
     a.patron.look === b.patron.look &&
     a.patron.holding === b.patron.holding &&
-    a.patron.servedAt === b.patron.servedAt,
+    a.patron.servedAt === b.patron.servedAt &&
+    a.patron.lastEvent?.kind === b.patron.lastEvent?.kind &&
+    // Age moves every snapshot; re-render only when a beat boundary is crossed (0.45, 0.9, 1.2, 1.6 s).
+    bucket(a.patron.lastEvent?.age) === bucket(b.patron.lastEvent?.age),
 );
+
+function bucket(age: number | undefined): number {
+  if (age === undefined) return -1;
+  return age < 0.45 ? 0 : age < 0.9 ? 1 : age < 1.2 ? 2 : age < 1.6 ? 3 : 4;
+}

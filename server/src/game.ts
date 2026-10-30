@@ -23,6 +23,7 @@ import {
   type GameEventKind,
   type PatronMood,
   type PatronLook,
+  type PatronReaction,
   type PatronState,
   type Snapshot,
   type TicketState,
@@ -42,6 +43,7 @@ interface SeatedPatron {
   /** Pending order (sent, not yet served). */
   openOrder: { drink: Drink; orderNo: number; sentAt: number } | null;
   lastServed: { drink: Drink; at: number } | null;
+  reaction: { kind: PatronReaction; at: number } | null;
   nextOrderAt: number | null;
   wantsToPay: boolean;
   leavingAt: number | null; // when set, they stand up and the seat frees at this time
@@ -299,6 +301,7 @@ export class Game {
         owed: 0,
         openOrder: null,
         lastServed: null,
+        reaction: null,
         nextOrderAt: t + NIGHT.firstOrderDelaySeconds,
         wantsToPay: false,
         leavingAt: null,
@@ -355,6 +358,9 @@ export class Game {
     this.slumpUntil = t + 8;
     this.step = null;
     this.event("slump", "The bartender slumps on the bar. Nothing is getting served.");
+    this.react("stare", "all");
+    const seated = [...this.seated.values()].filter((p) => p.leavingAt === null);
+    for (const p of this.rng.shuffle(seated).slice(0, 2)) p.reaction = { kind: "gasp", at: t };
   }
 
   private wakeUp(t: number): void {
@@ -363,6 +369,7 @@ export class Game {
     this.bac = Math.min(this.bac, 70);
     const depth = this.queueDepth.visible + this.queueDepth.inFlight;
     this.event("wake", `*hic* ...${depth} orders?`);
+    this.react("leanBack", "nearest");
   }
 
   private isSlumped(): boolean {
@@ -495,6 +502,8 @@ export class Game {
           // The order stays in flight; its ring runs down and the ticket comes back.
           this.ticket = null;
           this.event("dropped", `Crash. ${step.drink} all over the floor. Breakage £2.00; the order will come back round.`, step.ticket.patronId);
+          this.react("flinch", "all");
+          this.react("laugh", "nearest");
           return;
         }
         this.step = { kind: "serve", until: t + this.walkSeconds(), ticket: step.ticket, drink: step.drink, seat };
@@ -529,6 +538,7 @@ export class Game {
           // Refused: the glass goes back, the message is NOT deleted, redelivery after the
           // timeout. ChangeMessageVisibility is NotImplemented on 1.0.54, so the ring runs down.
           this.event("wrongDrink", `${name}: "That's a ${drink}. I asked for a ${ticket.drink}." The order will come back round.`, ticket.patronId);
+          this.react("wrongDrink", ticket.patronId);
           this.ticket = null;
           return;
         }
@@ -554,6 +564,7 @@ export class Game {
       }
       if (this.chaosForgetToDelete()) {
         this.event("forgot", "Served, and... what was I doing? (the order was never deleted; it will come back and the tab has to hold)", ticket.patronId);
+        this.react("shrug", ticket.patronId);
       } else {
         await this.aws.completeOrder(ticket.receiptHandle);
       }
@@ -630,6 +641,7 @@ export class Game {
 
   /** Character design 6.4: the bartender while waiting, the glass just after a sip, the ticket if it is theirs, else the room. */
   private lookOf(p: SeatedPatron, mood: PatronMood, t: number): PatronLook {
+    if (p.reaction && t - p.reaction.at < 3 && p.reaction.kind !== "wrongDrink") return "bartender";
     if (mood === "waiting" || mood === "impatient") return "bartender";
     if (p.lastServed && t - p.lastServed.at < 3) return "glass";
     if (this.ticket?.patronId === p.plan.id) return "ticket";
@@ -650,6 +662,7 @@ export class Game {
         look: this.lookOf(p, this.moodOf(p, t), t),
         holding: p.openOrder || p.leavingAt !== null ? null : (p.lastServed?.drink ?? null),
         servedAt: p.lastServed?.at ?? null,
+        lastEvent: p.reaction && t - p.reaction.at < 3 ? { kind: p.reaction.kind, age: t - p.reaction.at } : null,
         wantsToPay: p.wantsToPay,
         drinks: p.drinksServed,
         owed: p.owed,
@@ -701,5 +714,24 @@ export class Game {
 
   private event(kind: GameEventKind, text: string, patronId?: string): void {
     this.emit(patronId ? { type: "event", kind, text, patronId, at: this.now() } : { type: "event", kind, text, at: this.now() });
+  }
+
+  /** Character design 6.5: mark seated patrons with a reaction the client plays for 3 seconds. */
+  private react(kind: PatronReaction, who: "all" | "nearest" | string, except?: string): void {
+    const t = this.elapsedSeconds();
+    const seated = [...this.seated.values()].filter((p) => p.leavingAt === null);
+    if (who === "all") {
+      for (const p of seated) if (p.plan.id !== except) p.reaction = { kind, at: t };
+      return;
+    }
+    if (who === "nearest") {
+      // Nearest to where the bartender stands: the serving seat, else the middle of the arc.
+      const target = this.step?.kind === "serve" ? this.step.seat : 2;
+      const p = seated.filter((s) => s.plan.id !== except).sort((a, b) => Math.abs(a.seat - target) - Math.abs(b.seat - target))[0];
+      if (p) p.reaction = { kind, at: t };
+      return;
+    }
+    const p = this.patronById(who);
+    if (p) p.reaction = { kind, at: t };
   }
 }

@@ -1,13 +1,17 @@
 # Chaos Pub character design
 
-Status: steps 1 to 6 of section 12 are built (rig, faces, archetypes, drinking, gaze, the bartender); steps 7 to 9 (inspector, chaos reactions, final pass) are not. Covers patrons, the bartender and the health inspector. Scene, lighting and HUD are out of scope (see the polish commit `4631bbf`).
+Status: all nine steps of section 12 are built. Covers patrons, the bartender and the health inspector. Scene, lighting and HUD are out of scope (see the polish commit `4631bbf`).
 
 Where the build differs from this document:
 
 - The bartender stands on a 12 cm duckboard. The rig at 1.76 m put his shoulders level with the 1.1 m bar top; on the duckboard the hands rest on the bar the way a real bartender's do. His taps spot moved from x -0.95 to the left tap (x -0.42) so the tap handle is in reach and he does not block the middle stool.
-- The protocol gained `look`, `holding` and `servedAt` (section 7 named `look` and `lastEvent`). `holding` and `servedAt` drive the glass on the bar and the first sip; `lastEvent` waits for step 8.
+- The protocol gained `look`, `holding`, `servedAt` and `lastEvent` (section 7 named `look` and `lastEvent`). `holding` and `servedAt` drive the glass on the bar and the first sip. `lastEvent` carries its age in seconds and is present only for its first three seconds, so a reconnect never replays an old beat and the client needs no clock of its own.
+- Reactions are typed per patron rather than per event (section 6.5 described them per event): `flinch`, `laugh`, `wrongDrink`, `stare`, `gasp`, `leanBack`, `shrug`. The server decides who gets which: everyone flinches at a drop and the patron nearest the bartender laughs; a slump gets a stare from everyone and a gasp from two chosen with the night's seeded RNG; the nearest leans back from a waking bartender; the recipient of a refused drink holds it out; the recipient of a forgotten order shrugs.
 - Arm poses are solved numerically for the rig's arm lengths (shoulder pitch, shoulder roll, elbow bend), not hand-tuned.
-- Sips come every 14 to 30 s from a deterministic per-figure timer, and each takes a third of the glass, as written. The bartender's tipsy and drunk tiers (blush, shirt tail, towel at the elbow, head loll) are built but were not captured in a screenshot; sober, serving and the wasted slump were.
+- Sips come every 14 to 30 s from a deterministic per-figure timer, and each takes a third of the glass, as written.
+- The inspector's hat sits on the briefcase, since there is no bar beside the door stool. The state text under the name tag is gone; the pose carries it and the tag turns red on ALARM.
+- Two dev-only URL parameters exist for checking poses without playing a whole night: `?corner` frames the inspector's corner, and `?inspector=ALARM` (or `OK`, `INSUFFICIENT_DATA`) forces the alarm state on the client only. `PUB_OFFER_SECONDS` on the server speeds up the offers for the drunk tiers.
+- Verified in screenshots: sober, serving, the wasted slump, the inspector reading and standing with the clipboard, the drop flinch and laugh, reduced motion. Built but not captured: tipsy and drunk tiers, the wrong-drink hold-out, the shrug, the slump stare and gasp, lean-back, waking hand-to-forehead, the page turn and the head shake.
 
 ## 1. Why the current people look wrong
 

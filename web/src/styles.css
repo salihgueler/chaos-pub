@@ -538,7 +538,7 @@ body,
 .toasts {
   position: absolute;
   left: 20px;
-  bottom: 24px;
+  bottom: 100px; /* above the action bar, which is 80px tall at the bottom edge */
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -848,13 +848,8 @@ body,
   font-style: italic;
 }
 
-.inspector__state {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--hud-green);
-}
-
-.inspector--alarm .inspector__state {
+.inspector--alarm .tag__name {
+  border-color: var(--hud-red);
   color: var(--hud-red);
 }
 

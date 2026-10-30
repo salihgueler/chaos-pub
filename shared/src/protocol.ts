@@ -51,7 +51,16 @@ export interface PatronState {
   readonly holding: Drink | null;
   /** Pub-clock seconds when the last drink landed; the client plays the first sip from it. */
   readonly servedAt: number | null;
+  /** A reaction to the bartender's chaos (character design 6.5), present for its first 3 seconds with its age. */
+  readonly lastEvent: { readonly kind: PatronReaction; readonly age: number } | null;
 }
+
+/**
+ * How a patron reacts to a chaos event: everyone flinches at a drop and one laughs;
+ * the recipient of a wrong drink holds it out; a slump gets stares and two gasps; the
+ * nearest leans back from a waking bartender; a forgotten order earns a shrug.
+ */
+export type PatronReaction = "flinch" | "laugh" | "wrongDrink" | "stare" | "gasp" | "leanBack" | "shrug";
 
 export interface TicketState {
   readonly orderId: string;

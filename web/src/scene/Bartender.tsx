@@ -96,6 +96,7 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
           props={[]}
           vest={VEST}
           rolledSleeves
+          still={reducedMotion}
           towel={state.slumped ? "none" : tier >= 2 ? "elbow" : "shoulder"}
           shirtTail={tier >= 1}
           gaze={serving || pouring ? { yaw: 0, pitch: 0.3 } : "wander"}
