@@ -92,3 +92,9 @@ export const POSES: Readonly<Record<"waiting" | "content" | "impatient" | "leavi
 export function lerpTo(current: number, target: number, dt: number, k: number): number {
   return current + (target - current) * Math.min(1, dt * k);
 }
+
+/** lerpTo for angles: it always takes the shorter way, so the jump in atan2 at plus or minus pi never spins a figure round. */
+export function lerpAngle(current: number, target: number, dt: number, k: number): number {
+  const d = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+  return current + d * Math.min(1, dt * k);
+}

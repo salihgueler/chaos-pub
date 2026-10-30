@@ -22,6 +22,7 @@ import {
   type GameEvent,
   type GameEventKind,
   type PatronMood,
+  type PatronLook,
   type PatronState,
   type Snapshot,
   type TicketState,
@@ -40,6 +41,7 @@ interface SeatedPatron {
   owed: number;
   /** Pending order (sent, not yet served). */
   openOrder: { drink: Drink; orderNo: number; sentAt: number } | null;
+  lastServed: { drink: Drink; at: number } | null;
   nextOrderAt: number | null;
   wantsToPay: boolean;
   leavingAt: number | null; // when set, they stand up and the seat frees at this time
@@ -296,6 +298,7 @@ export class Game {
         drinksServed: 0,
         owed: 0,
         openOrder: null,
+        lastServed: null,
         nextOrderAt: t + NIGHT.firstOrderDelaySeconds,
         wantsToPay: false,
         leavingAt: null,
@@ -544,6 +547,7 @@ export class Game {
           patron.drinksServed += 1;
           patron.owed += price;
           patron.openOrder = null;
+          patron.lastServed = { drink, at: this.elapsedSeconds() };
           patron.nextOrderAt = this.elapsedSeconds() + this.rng.range(NIGHT.sipSecondsMin, NIGHT.sipSecondsMax);
         }
         this.event("served", `${patron?.plan.name ?? ticket.patronId} gets a ${drink}`, ticket.patronId);
@@ -624,6 +628,14 @@ export class Game {
     return "content";
   }
 
+  /** Character design 6.4: the bartender while waiting, the glass just after a sip, the ticket if it is theirs, else the room. */
+  private lookOf(p: SeatedPatron, mood: PatronMood, t: number): PatronLook {
+    if (mood === "waiting" || mood === "impatient") return "bartender";
+    if (p.lastServed && t - p.lastServed.at < 3) return "glass";
+    if (this.ticket?.patronId === p.plan.id) return "ticket";
+    return "room";
+  }
+
   snapshot(): Snapshot {
     const t = this.elapsedSeconds();
     const patrons: PatronState[] = [...this.seated.values()]
@@ -635,6 +647,9 @@ export class Game {
         coat: p.plan.coat,
         hat: p.plan.hat,
         mood: this.moodOf(p, t),
+        look: this.lookOf(p, this.moodOf(p, t), t),
+        holding: p.openOrder || p.leavingAt !== null ? null : (p.lastServed?.drink ?? null),
+        servedAt: p.lastServed?.at ?? null,
         wantsToPay: p.wantsToPay,
         drinks: p.drinksServed,
         owed: p.owed,

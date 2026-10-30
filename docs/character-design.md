@@ -1,6 +1,13 @@
 # Chaos Pub character design
 
-Status: proposal, not implemented. Covers patrons, the bartender and the health inspector. Scene, lighting and HUD are out of scope (see the polish commit `4631bbf`).
+Status: steps 1 to 6 of section 12 are built (rig, faces, archetypes, drinking, gaze, the bartender); steps 7 to 9 (inspector, chaos reactions, final pass) are not. Covers patrons, the bartender and the health inspector. Scene, lighting and HUD are out of scope (see the polish commit `4631bbf`).
+
+Where the build differs from this document:
+
+- The bartender stands on a 12 cm duckboard. The rig at 1.76 m put his shoulders level with the 1.1 m bar top; on the duckboard the hands rest on the bar the way a real bartender's do. His taps spot moved from x -0.95 to the left tap (x -0.42) so the tap handle is in reach and he does not block the middle stool.
+- The protocol gained `look`, `holding` and `servedAt` (section 7 named `look` and `lastEvent`). `holding` and `servedAt` drive the glass on the bar and the first sip; `lastEvent` waits for step 8.
+- Arm poses are solved numerically for the rig's arm lengths (shoulder pitch, shoulder roll, elbow bend), not hand-tuned.
+- Sips come every 14 to 30 s from a deterministic per-figure timer, and each takes a third of the glass, as written. The bartender's tipsy and drunk tiers (blush, shirt tail, towel at the elbow, head loll) are built but were not captured in a screenshot; sober, serving and the wasted slump were.
 
 ## 1. Why the current people look wrong
 

@@ -18,6 +18,9 @@ export interface FaceProps {
   readonly lids?: number;
   /** Cheek blush 0..1. */
   readonly blush?: number;
+  /** Pupil offset, -1..1 each; the head turns too, this is the last few degrees. */
+  readonly gazeX?: number;
+  readonly gazeY?: number;
 }
 
 const EYE_WHITE = "#f4efe6";
@@ -43,6 +46,8 @@ function FaceInner(p: FaceProps): React.JSX.Element {
   const browY = eyeY + 0.034;
   const lids = p.lids ?? 0;
   const blush = p.blush ?? 0;
+  const gx = (p.gazeX ?? 0) * 0.007;
+  const gy = (p.gazeY ?? 0) * 0.006;
   const mouth = (): React.JSX.Element => {
     switch (p.expression) {
       case "smile":
@@ -69,7 +74,7 @@ function FaceInner(p: FaceProps): React.JSX.Element {
           <mesh geometry={geo.sphere(0.016, 12)}>
             <meshStandardMaterial color={EYE_WHITE} roughness={0.4} />
           </mesh>
-          <mesh geometry={geo.sphere(0.009, 10)} position={[0, 0, 0.011]}>
+          <mesh geometry={geo.sphere(0.009, 10)} position={[gx, gy, 0.011]}>
             <meshStandardMaterial color={PUPIL} roughness={0.3} />
           </mesh>
           {lids > 0 && (
@@ -135,7 +140,8 @@ function Hair({ style, color }: { readonly style: HairStyle; readonly color: str
         </group>
       );
     case "crop":
-      return <mesh geometry={geo.hemisphere(r)} position={[0, 0.03, -0.004]} scale={[1, 0.7, 1]}>{mat}</mesh>;
+      // Tilted back so it covers the crown and the back of the head, which is what the camera sees of the bartender.
+      return <mesh geometry={geo.hemisphere(r)} position={[0, 0.012, -0.012]} rotation={[-0.55, 0, 0]} scale={[1, 0.85, 1]}>{mat}</mesh>;
     case "sidepart":
       return <mesh geometry={geo.hemisphere(r)} position={[0.008, 0.028, -0.006]} rotation={[0.1, 0, 0.18]} scale={[1, 0.85, 1.05]}>{mat}</mesh>;
     case "bob":

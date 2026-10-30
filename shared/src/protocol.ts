@@ -31,6 +31,9 @@ export type PatronMood = "waiting" | "content" | "impatient" | "leaving";
 
 export type Hat = "flatcap" | "beanie" | "none";
 
+/** Where a patron is looking (character design 6.4); the client turns the head and pupils. */
+export type PatronLook = "bartender" | "glass" | "ticket" | "room";
+
 export interface PatronState {
   readonly id: string;
   readonly name: string;
@@ -43,6 +46,11 @@ export interface PatronState {
   readonly owed: number; // pounds, from the tab item
   /** Current speech bubble, if any; `red` once patience has run out. */
   readonly bubble: { readonly drink: Drink; readonly orderNo: number; readonly red: boolean } | null;
+  readonly look: PatronLook;
+  /** The glass in front of them: the last drink served, until they order again or leave. */
+  readonly holding: Drink | null;
+  /** Pub-clock seconds when the last drink landed; the client plays the first sip from it. */
+  readonly servedAt: number | null;
 }
 
 export interface TicketState {

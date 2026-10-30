@@ -26,7 +26,7 @@ export const NIGHT = {
   sipSecondsMax: 12,
   /** Seconds after the first sit-down before the first order. */
   firstOrderDelaySeconds: 2,
-  offerEverySeconds: 25,
+  offerEverySeconds: Number.parseInt(process.env.PUB_OFFER_SECONDS ?? "25", 10), // PUB_OFFER_SECONDS: faster offers, for checking the drunk tiers
   bacDecayPerSecond: 0.25,
 } as const;
 

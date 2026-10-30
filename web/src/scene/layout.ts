@@ -17,5 +17,5 @@ export function servePosition(seat: number): readonly [number, number, number] {
   return [(x / len) * r, 0, (z / len) * r];
 }
 
-/** Where the bartender stands at the taps (centre of the far arc, inside). */
-export const TAPS_POSITION: readonly [number, number, number] = [-0.95, 0, -(ROOM.barRadius - ROOM.barWidth / 2 - 0.45)];
+/** Where the bartender stands at the taps: inside the far arc, the middle tap straight ahead within reach. */
+export const TAPS_POSITION: readonly [number, number, number] = [-0.42, 0, -(ROOM.barRadius - ROOM.barWidth / 2 - 0.2)];

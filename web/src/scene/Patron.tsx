@@ -2,8 +2,10 @@ import { memo } from "react";
 import { Html } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
 import type { Drink, PatronState } from "@chaos-pub/shared";
-import { seatPosition } from "./layout";
-import { Figure, POSES } from "./characters/Figure";
+import { seatPosition, servePosition, TAPS_POSITION } from "./layout";
+import { ROOM } from "./theme";
+import { usePub } from "../store";
+import { Figure, POSES, type Gaze } from "./characters/Figure";
 import { Face, type Expression } from "./characters/Face";
 import { archetypeFor } from "./characters/archetypes";
 import { frame } from "./characters/rig";
@@ -68,8 +70,28 @@ function PatronInner({ patron, onClick }: Props): React.JSX.Element {
     e.stopPropagation();
     onClick(patron);
   };
-  // The hat is the archetype's for a regular, the server's for an unknown name.
   const headY = frame(look, standing).headY;
+
+  // Gaze (character design 6.4): the server says what to look at, the client works out the angle.
+  // Select a primitive: returning servePosition()'s fresh array from the selector made
+  // zustand see a new value every render and React loop until it gave up.
+  const serveSeat = usePub((s) => (s.snapshot?.bartender.action === "serving" ? s.snapshot.bartender.targetSeat : null));
+  const bartenderAt = serveSeat !== null ? servePosition(serveSeat) : TAPS_POSITION;
+  const toLocal = (wx: number, wy: number, wz: number): Gaze => {
+    const dx = wx - x;
+    const dz = wz - z;
+    const lx = dx * Math.cos(facing) - dz * Math.sin(facing);
+    const lz = dx * Math.sin(facing) + dz * Math.cos(facing);
+    const dist = Math.hypot(lx, lz);
+    return { yaw: Math.atan2(lx, lz), pitch: Math.atan2(headY - wy, dist) };
+  };
+  const gaze: Gaze =
+    patron.look === "bartender" ? toLocal(bartenderAt[0], 1.45, bartenderAt[2])
+    : patron.look === "ticket" ? toLocal(0.75, ROOM.barHeight + 0.07, -(ROOM.barRadius - 0.05))
+    : patron.look === "glass" ? { yaw: 0.25, pitch: 0.4 }
+    : "wander";
+  const gazeX = gaze === "wander" ? 0 : Math.max(-1, Math.min(1, gaze.yaw / 0.7));
+  const gazeY = gaze === "wander" ? 0 : Math.max(-1, Math.min(1, -gaze.pitch / 0.5));
 
   return (
     <group position={[x, 0, z]} rotation={[0, facing, 0]}>
@@ -84,6 +106,9 @@ function PatronInner({ patron, onClick }: Props): React.JSX.Element {
         props={look.props}
         onClick={click}
         phase={patron.seat * 1.7}
+        gaze={gaze}
+        drink={patron.holding}
+        drinkKey={patron.servedAt}
       >
         <Face
           skin={look.skin}
@@ -91,6 +116,8 @@ function PatronInner({ patron, onClick }: Props): React.JSX.Element {
           hairColor={look.hairColor}
           expression={expression}
           brow={brow}
+          gazeX={gazeX}
+          gazeY={gazeY}
           glasses={look.props.includes("glasses")}
           freckles={look.props.includes("freckles")}
           {...(look.props.includes("rednose") ? { noseColor: "#c46a5a" } : {})}
@@ -128,5 +155,8 @@ export const Patron = memo(
     a.patron.owed === b.patron.owed &&
     a.patron.bubble?.drink === b.patron.bubble?.drink &&
     a.patron.bubble?.orderNo === b.patron.bubble?.orderNo &&
-    a.patron.bubble?.red === b.patron.bubble?.red,
+    a.patron.bubble?.red === b.patron.bubble?.red &&
+    a.patron.look === b.patron.look &&
+    a.patron.holding === b.patron.holding &&
+    a.patron.servedAt === b.patron.servedAt,
 );

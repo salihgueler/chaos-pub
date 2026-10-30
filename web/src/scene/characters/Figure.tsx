@@ -1,10 +1,24 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import type { Group } from "three";
-import type { Hat } from "@chaos-pub/shared";
-import { frame, geo, lerpTo, POSES, RIG, type BodyPose, type Build } from "./rig";
+import type { Drink, Hat } from "@chaos-pub/shared";
+import { frame, geo, lerpTo, POSES, RIG, type ArmPose, type BodyPose, type Build } from "./rig";
 import type { Prop } from "./archetypes";
+import { Glass } from "./Glass";
 import { PALETTE } from "../theme";
+
+/** Where the head turns: a yaw/pitch in radians, or a slow seeded wander around the room. */
+export type Gaze = { readonly yaw: number; readonly pitch: number } | "wander";
+
+/** Right arm when the glass is at the mouth (solved for the rig lengths in docs/character-design.md). */
+const SIP_ARM: ArmPose = { shoulderX: -1.8, shoulderZ: 0.8, elbowX: -1.7 };
+/** Right arm reaching the glass where it stands on the bar. */
+const REACH_ARM: ArmPose = { shoulderX: -0.75, shoulderZ: 0.25, elbowX: -0.95 };
+/** Where the glass stands on the bar, in figure space (bar top is at world 1.165). */
+const GLASS_SPOT: readonly [number, number, number] = [0.16, 1.165, 0.46];
+
+type SipPhase = "none" | "reach" | "lift" | "hold" | "lower";
+const SIP_TIMES: Readonly<Record<Exclude<SipPhase, "none">, number>> = { reach: 0.35, lift: 0.5, hold: 0.7, lower: 0.5 };
 
 export interface FigureProps {
   readonly build: Build;
@@ -24,6 +38,20 @@ export interface FigureProps {
   readonly rightHand?: ReactNode;
   /** Phase offset so five idle animations are not in step. */
   readonly phase?: number;
+  /** Head direction (character design 6.4). */
+  readonly gaze?: Gaze;
+  /** The drink in front of this figure, or null. A change to a non-null value plays the first sip. */
+  readonly drink?: Drink | null;
+  /** Changes whenever a fresh glass lands; the figure drinks from it (level back to full). */
+  readonly drinkKey?: number | null;
+  /** Bartender dressing (character design section 8). */
+  readonly vest?: string;
+  readonly rolledSleeves?: boolean;
+  readonly towel?: "shoulder" | "elbow" | "none";
+  readonly shirtTail?: boolean;
+  /** Right arm override from the owner (bartender actions); wins over the mood pose, loses to a sip. */
+  readonly rightArm?: ArmPose;
+  readonly leftArm?: ArmPose;
 }
 
 const BRASS = PALETTE.brass;
@@ -42,6 +70,21 @@ export function Figure(p: FigureProps): React.JSX.Element {
   const lEl = useRef<Group>(null);
   const rEl = useRef<Group>(null);
   const phase = p.phase ?? 0;
+  const sip = useRef<{ phase: SipPhase; t: number; nextAt: number; level: number }>({ phase: "none", t: 0, nextAt: 0, level: 1 });
+  const [inHand, setInHand] = useState(false);
+  const [level, setLevel] = useState(1);
+  const drink = p.drink ?? null;
+
+  // A fresh glass: full again, and the first sip follows shortly.
+  useEffect(() => {
+    if (drink === null) {
+      sip.current = { phase: "none", t: 0, nextAt: 0, level: 1 };
+      setInHand(false);
+      return;
+    }
+    sip.current = { phase: "none", t: 0, nextAt: -1, level: 1 }; // -1: sip as soon as the frame loop runs
+    setLevel(1);
+  }, [drink, p.drinkKey]);
 
   useFrame(({ clock }, dt) => {
     const t = clock.elapsedTime + phase;
@@ -53,16 +96,68 @@ export function Figure(p: FigureProps): React.JSX.Element {
       torso.current.rotation.z = lerpTo(torso.current.rotation.z, shift, dt, 2);
       torso.current.position.y = f.hipTop + breathe;
     }
-    if (head.current) head.current.rotation.z = lerpTo(head.current.rotation.z, p.pose.headTilt, dt, k);
-    const arms: [Group | null, Group | null, typeof p.pose.left, number][] = [
-      [lSh.current, lEl.current, p.pose.left, -1],
-      [rSh.current, rEl.current, p.pose.right, 1],
+
+    // Sip state machine (character design 6.2).
+    const sp = sip.current;
+    if (drink !== null && !p.standing) {
+      if (sp.phase === "none") {
+        if (sp.nextAt < 0) sp.nextAt = clock.elapsedTime + 0.6;
+        if (clock.elapsedTime >= sp.nextAt && sp.level > 0.05) {
+          sp.phase = "reach";
+          sp.t = 0;
+        }
+      } else {
+        sp.t += dt;
+        const limit = SIP_TIMES[sp.phase];
+        if (sp.t >= limit) {
+          sp.t = 0;
+          if (sp.phase === "reach") {
+            sp.phase = "lift";
+            setInHand(true);
+          } else if (sp.phase === "lift") sp.phase = "hold";
+          else if (sp.phase === "hold") {
+            sp.phase = "lower";
+            sp.level = Math.max(0, sp.level - 1 / 3);
+            setLevel(sp.level);
+          } else {
+            sp.phase = "none";
+            setInHand(false);
+            sp.nextAt = clock.elapsedTime + 14 + ((Math.sin(t * 7.3) + 1) / 2) * 16; // 14 to 30 s
+          }
+        }
+      }
+    }
+    const rightTarget: ArmPose = sp.phase === "reach" || sp.phase === "lower" ? REACH_ARM : sp.phase === "lift" || sp.phase === "hold" ? SIP_ARM : (p.rightArm ?? p.pose.right);
+    const leftTarget: ArmPose = p.leftArm ?? p.pose.left;
+    const armK = sp.phase === "none" ? k : 7;
+
+    // Head: gaze yaw and pitch, plus the pose tilt; the mouth tips back a little at the top of a sip.
+    if (head.current) {
+      let yaw = 0;
+      let pitch = 0;
+      if (p.gaze === "wander" || p.gaze === undefined) {
+        const step = Math.floor(t / 5.5);
+        yaw = Math.sin(step * 2.39 + phase) * 0.5;
+        pitch = Math.sin(step * 1.7) * 0.08;
+      } else {
+        yaw = p.gaze.yaw;
+        pitch = p.gaze.pitch;
+      }
+      if (sp.phase === "hold") pitch = -0.25;
+      head.current.rotation.y = lerpTo(head.current.rotation.y, Math.max(-0.7, Math.min(0.7, yaw)), dt, 3);
+      head.current.rotation.x = lerpTo(head.current.rotation.x, pitch, dt, 3);
+      head.current.rotation.z = lerpTo(head.current.rotation.z, p.pose.headTilt, dt, k);
+    }
+
+    const arms: [Group | null, Group | null, ArmPose, number, number][] = [
+      [lSh.current, lEl.current, leftTarget, -1, k],
+      [rSh.current, rEl.current, rightTarget, 1, armK],
     ];
-    for (const [sh, el, pose, side] of arms) {
+    for (const [sh, el, pose, side, kk] of arms) {
       if (!sh || !el) continue;
-      sh.rotation.x = lerpTo(sh.rotation.x, pose.shoulderX, dt, k);
-      sh.rotation.z = lerpTo(sh.rotation.z, -side * pose.shoulderZ, dt, k);
-      el.rotation.x = lerpTo(el.rotation.x, pose.elbowX, dt, k);
+      sh.rotation.x = lerpTo(sh.rotation.x, pose.shoulderX, dt, kk);
+      sh.rotation.z = lerpTo(sh.rotation.z, -side * pose.shoulderZ, dt, kk);
+      el.rotation.x = lerpTo(el.rotation.x, pose.elbowX, dt, kk);
     }
   });
 
@@ -75,6 +170,8 @@ export function Figure(p: FigureProps): React.JSX.Element {
   const has = (x: Prop): boolean => p.props.includes(x);
   const onClick = p.onClick ?? ((): void => undefined);
   const sleeveSkin = has("sleeve");
+  const rolled = p.rolledSleeves ?? false;
+  const towel = p.towel ?? "none";
 
   const arm = (side: -1 | 1, shRef: React.RefObject<Group | null>, elRef: React.RefObject<Group | null>, holding?: ReactNode): React.JSX.Element => (
     <group ref={shRef} position={[side * shoulderX, localShoulderY, 0]}>
@@ -91,8 +188,18 @@ export function Figure(p: FigureProps): React.JSX.Element {
       )}
       <group ref={elRef} position={[0, -RIG.upperArm, 0]}>
         <mesh geometry={geo.capsule(RIG.forearmR, RIG.forearm - 2 * RIG.forearmR)} position={[0, -RIG.forearm / 2, 0]} castShadow>
-          <meshStandardMaterial color={sleeveSkin && side === 1 ? p.skin : p.coat} roughness={0.85} />
+          <meshStandardMaterial color={rolled || (sleeveSkin && side === 1) ? p.skin : p.coat} roughness={0.85} />
         </mesh>
+        {rolled && (
+          <mesh geometry={geo.cylinder(RIG.forearmR + 0.012, RIG.forearmR + 0.012, 0.05, 10)} position={[0, -0.02, 0]}>
+            <meshStandardMaterial color={p.coat} roughness={0.9} />
+          </mesh>
+        )}
+        {towel === "elbow" && side === -1 && (
+          <mesh geometry={geo.box(0.1, 0.26, 0.04)} position={[-0.04, -0.1, 0]} rotation={[0, 0, 0.15]}>
+            <meshStandardMaterial color="#d9d2c0" roughness={1} />
+          </mesh>
+        )}
         {has("watch") && side === -1 && (
           <mesh geometry={geo.box(0.03, 0.012, 0.045)} position={[0, -RIG.forearm + 0.05, 0]}>
             <meshStandardMaterial color={BRASS} metalness={0.9} roughness={0.3} />
@@ -163,6 +270,38 @@ export function Figure(p: FigureProps): React.JSX.Element {
         <mesh geometry={geo.capsule(r, torsoLen)} position={[0, RIG.torsoTotal / 2, 0]} onClick={onClick} castShadow>
           <meshStandardMaterial color={p.coat} roughness={0.85} />
         </mesh>
+        {p.vest && (
+          <group>
+            <mesh geometry={geo.cylinder(r + 0.012, r + 0.02, RIG.torsoTotal - 0.18, 16)} position={[0, (RIG.torsoTotal - 0.18) / 2 + 0.02, 0]} castShadow>
+              <meshStandardMaterial color={p.vest} roughness={0.75} />
+            </mesh>
+            {/* Back V and a brass buckle at the waist. */}
+            <mesh geometry={geo.box(0.05, 0.1, 0.02)} position={[0, RIG.torsoTotal - 0.2, -r - 0.004]} rotation={[0, 0, Math.PI / 4]}>
+              <meshStandardMaterial color={p.coat} roughness={0.9} />
+            </mesh>
+            <mesh geometry={geo.box(0.03, 0.02, 0.01)} position={[0, 0.08, -r - 0.012]}>
+              <meshStandardMaterial color={BRASS} metalness={0.9} roughness={0.3} />
+            </mesh>
+          </group>
+        )}
+        {p.shirtTail && (
+          <mesh geometry={geo.box(0.12, 0.08, 0.02)} position={[0.04, -0.02, -r + 0.01]} rotation={[0.2, 0, 0.1]}>
+            <meshStandardMaterial color={p.coat} roughness={0.95} />
+          </mesh>
+        )}
+        {towel === "shoulder" && (
+          <group position={[-shoulderX + 0.01, localShoulderY + 0.04, 0]}>
+            <mesh geometry={geo.box(0.1, 0.03, 0.14)}>
+              <meshStandardMaterial color="#d9d2c0" roughness={1} />
+            </mesh>
+            <mesh geometry={geo.box(0.1, 0.22, 0.03)} position={[0, -0.11, -0.07]} rotation={[-0.15, 0, 0]}>
+              <meshStandardMaterial color="#d9d2c0" roughness={1} />
+            </mesh>
+            <mesh geometry={geo.box(0.1, 0.14, 0.03)} position={[0, -0.07, 0.07]} rotation={[0.15, 0, 0]}>
+              <meshStandardMaterial color="#d9d2c0" roughness={1} />
+            </mesh>
+          </group>
+        )}
         {has("brooch") && (
           <mesh geometry={geo.sphere(0.012, 10)} position={[-0.07, localShoulderY - 0.04, r - 0.005]}>
             <meshStandardMaterial color={BRASS} metalness={0.9} roughness={0.3} />
@@ -179,7 +318,11 @@ export function Figure(p: FigureProps): React.JSX.Element {
           </group>
         )}
         {arm(-1, lSh, lEl, leftHolds)}
-        {arm(1, rSh, rEl, p.rightHand)}
+        {arm(1, rSh, rEl, drink !== null && inHand ? (
+          <group position={[0, -0.03, 0.03]} rotation={[0.15, 0, 0]}>
+            <Glass drink={drink} level={level} />
+          </group>
+        ) : p.rightHand)}
         {/* Neck, collar accessories, head */}
         <mesh geometry={geo.cylinder(RIG.neckR, RIG.neckR, RIG.neckH + 0.02)} position={[0, localNeckY + RIG.neckH / 2 - 0.01, 0]}>
           <meshStandardMaterial color={p.skin} roughness={0.85} />
@@ -215,6 +358,12 @@ export function Figure(p: FigureProps): React.JSX.Element {
         </group>
       </group>
 
+      {/* The glass on the bar between sips. */}
+      {drink !== null && !inHand && !p.standing && (
+        <group position={[GLASS_SPOT[0], GLASS_SPOT[1], GLASS_SPOT[2]]}>
+          <Glass drink={drink} level={level} />
+        </group>
+      )}
       {/* Props that live off the body. */}
       {has("stick") && (
         <mesh geometry={geo.cylinder(0.012, 0.014, 0.9)} position={[0.32, 0.45, 0.2]} rotation={[0.1, 0, -0.12]}>
