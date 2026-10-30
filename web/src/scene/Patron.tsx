@@ -1,7 +1,12 @@
 import { memo } from "react";
 import { Html } from "@react-three/drei";
+import type { ThreeEvent } from "@react-three/fiber";
 import type { Drink, PatronState } from "@chaos-pub/shared";
 import { seatPosition } from "./layout";
+import { Figure, POSES } from "./characters/Figure";
+import { Face, type Expression } from "./characters/Face";
+import { archetypeFor } from "./characters/archetypes";
+import { frame } from "./characters/rig";
 
 
 /** Four simple glyphs, one per drink (PRD 6.11). Inline SVG so no asset loads. */
@@ -45,58 +50,54 @@ interface Props {
   readonly onClick: (patron: PatronState) => void;
 }
 
-const HAT_HEIGHT = { flatcap: 0.05, beanie: 0.1, none: 0 } as const;
-
-/** Capsule body, sphere head, coat colour and hat; posture is the mood (PRD section 3). */
+/**
+ * A patron on the shared rig (docs/character-design.md): a fixed look per regular,
+ * posture from mood, face from mood and patience. Legs and the lower body sit
+ * behind the bar from the camera; the head and shoulders do the acting.
+ */
 function PatronInner({ patron, onClick }: Props): React.JSX.Element {
   const [x, , z] = seatPosition(patron.seat);
-  const facing = Math.atan2(-x, -z) + Math.PI; // face the centre of the horseshoe
-  const leaning = patron.mood === "content";
+  const facing = Math.atan2(-x, -z); // local +z points at the centre of the horseshoe
+  const look = archetypeFor(patron.name, patron.coat, patron.hat);
   const standing = patron.mood === "leaving";
-  const bodyY = standing ? 0.85 : 0.76 + 0.55;
-  const lean = leaning ? -0.18 : 0;
+  const pose = standing && patron.owed === 0 ? POSES.wave : POSES[patron.mood];
+  const cross = patron.bubble?.red ?? false;
+  const expression: Expression = patron.mood === "content" ? "smile" : patron.mood === "impatient" ? (cross ? "open" : "frown") : patron.mood === "leaving" ? "smile" : "neutral";
+  const brow = patron.mood === "content" ? 0.25 : patron.mood === "impatient" ? -0.35 : 0;
+  const click = (e: ThreeEvent<MouseEvent>): void => {
+    e.stopPropagation();
+    onClick(patron);
+  };
+  // The hat is the archetype's for a regular, the server's for an unknown name.
+  const headY = frame(look, standing).headY;
 
   return (
     <group position={[x, 0, z]} rotation={[0, facing, 0]}>
-      <group rotation={[lean, 0, 0]} position={[0, standing ? 0 : 0, 0]}>
-        {/* Body: a capsule 1.1 m tall from the seat. */}
-        <mesh position={[0, bodyY, 0]} castShadow onClick={(e) => { e.stopPropagation(); onClick(patron); }}>
-          <capsuleGeometry args={[0.2, 0.7, 6, 12]} />
-          <meshStandardMaterial color={patron.coat} roughness={0.85} />
-        </mesh>
-        {/* Head. */}
-        <mesh position={[0, bodyY + 0.62, 0]} castShadow onClick={(e) => { e.stopPropagation(); onClick(patron); }}>
-          <sphereGeometry args={[0.17, 16, 16]} />
-          <meshStandardMaterial color="#d8b595" roughness={0.9} />
-        </mesh>
-        {patron.hat === "flatcap" && (
-          <mesh position={[0, bodyY + 0.75, 0.04]} rotation={[0.15, 0, 0]}>
-            <cylinderGeometry args={[0.2, 0.19, HAT_HEIGHT.flatcap, 16]} />
-            <meshStandardMaterial color="#3a2f26" roughness={0.9} />
-          </mesh>
-        )}
-        {patron.hat === "beanie" && (
-          <mesh position={[0, bodyY + 0.72, 0]}>
-            <sphereGeometry args={[0.175, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2]} />
-            <meshStandardMaterial color="#6b2a3a" roughness={0.95} />
-          </mesh>
-        )}
-        {/* Crossed arms when impatient: two angled cylinders across the chest. */}
-        {patron.mood === "impatient" && (
-          <>
-            <mesh position={[0, bodyY + 0.1, 0.2]} rotation={[0, 0, 0.9]}>
-              <cylinderGeometry args={[0.045, 0.045, 0.4, 8]} />
-              <meshStandardMaterial color={patron.coat} roughness={0.85} />
-            </mesh>
-            <mesh position={[0, bodyY + 0.1, 0.22]} rotation={[0, 0, -0.9]}>
-              <cylinderGeometry args={[0.045, 0.045, 0.4, 8]} />
-              <meshStandardMaterial color={patron.coat} roughness={0.85} />
-            </mesh>
-          </>
-        )}
-      </group>
+      <Figure
+        build={look}
+        standing={standing}
+        pose={pose}
+        coat={look.coat}
+        skin={look.skin}
+        hat={look.hat}
+        hatColor={look.hatColor}
+        props={look.props}
+        onClick={click}
+        phase={patron.seat * 1.7}
+      >
+        <Face
+          skin={look.skin}
+          hair={look.hair}
+          hairColor={look.hairColor}
+          expression={expression}
+          brow={brow}
+          glasses={look.props.includes("glasses")}
+          freckles={look.props.includes("freckles")}
+          {...(look.props.includes("rednose") ? { noseColor: "#c46a5a" } : {})}
+        />
+      </Figure>
       {/* Name tag and speech bubble as DOM overlays anchored above the head. */}
-      <Html position={[0, bodyY + 1.05, 0]} center distanceFactor={6} zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
+      <Html position={[0, headY + 0.24, 0]} center distanceFactor={6} zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
         <div className="tag">
           <div className="tag__name">{patron.name}</div>
           {patron.bubble && (
