@@ -47,7 +47,7 @@ export function outfitFor(name: string, a: Archetype): Outfit {
     case "Florence":
       return { file: WOMEN + "Formal.gltf", modelHeight: 1.84, tint: { ...skin, Red: a.hairColor, LimeGreen: a.coat, Gold: "#b8893a" } };
     case "Bea":
-      return { file: WOMEN + "Punk.gltf", modelHeight: 1.96, tint: { ...skin, ...hair, Pink: a.hairColor, Black: a.coat, Grey: "#2a2622" } };
+      return { file: WOMEN + "Punk.gltf", modelHeight: 1.96, tint: { ...skin, ...hair, Pink: "#8a2f5a", Black: "#1e1a1e", Grey: "#2a2622" } }; // the top is the Black material: keep it dark, the tan coat read as bare skin
     case "Ivy":
       return { file: WOMEN + "Casual.gltf", modelHeight: 1.84, tint: { ...skin, ...hair, White: a.coat, Orange: "#2f3a4a", Grey: "#1a1a1a" } };
     case "Sheila":

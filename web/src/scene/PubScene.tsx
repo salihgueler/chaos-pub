@@ -36,9 +36,16 @@ const DEBUG_BEHIND = PARAMS.has("behind");
 const DEBUG_FRONT = PARAMS.has("front");
 const CLOSE_STOOL = Number.parseInt(PARAMS.get("stool") ?? "3", 10);
 const closeAt = seatPosition(Number.isFinite(CLOSE_STOOL) ? CLOSE_STOOL : 3);
-// Stand inside the horseshoe on the line from the centre to the stool, 1.6 m back from it.
+// Stand inside the horseshoe on the line from the centre to the stool, 1.7 m back from it.
+// `&side=M` slides the camera M metres along the bar's tangent, for a stool the bartender stands in front of.
 const closeLen = Math.hypot(closeAt[0], closeAt[2]);
-const closeFrom: readonly [number, number, number] = [(closeAt[0] / closeLen) * (closeLen - 1.7), 0, (closeAt[2] / closeLen) * (closeLen - 1.7)];
+const CLOSE_SIDE = Number.parseFloat(PARAMS.get("side") ?? "0");
+const closeSide = Number.isFinite(CLOSE_SIDE) ? CLOSE_SIDE : 0;
+const closeFrom: readonly [number, number, number] = [
+  (closeAt[0] / closeLen) * (closeLen - 1.7) + (-closeAt[2] / closeLen) * closeSide,
+  0,
+  (closeAt[2] / closeLen) * (closeLen - 1.7) + (closeAt[0] / closeLen) * closeSide,
+];
 
 interface Props {
   readonly send: (message: ClientMessage) => void;
