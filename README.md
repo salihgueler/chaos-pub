@@ -51,6 +51,10 @@ web/      front of house: React, Vite, React Three Fiber, zustand
 
 The browser never talks to AWS. The back office reads the emulator's `config`, `emulator_credentials` and `ca.pem`, builds one HTTPS agent that trusts that per-boot CA, and streams the scene over a WebSocket at 10 Hz.
 
+![Architecture: browser, back office, and the emulated resources each player action touches](docs/architecture.png)
+
+Source: `docs/architecture.d2` (render with `d2 --sketch --layout elk docs/architecture.d2 docs/architecture.png`).
+
 ## Milestones
 
 1. Skeleton: repo, bootstrap, WebSocket echo, empty bar with lamp and counter. **Done.**

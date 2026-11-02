@@ -1,0 +1,41 @@
+# Chaos Pub architecture. Render with D2 (https://d2lang.com), sketch mode, elk layout:
+#   d2 --sketch --layout elk docs/architecture.d2 docs/architecture.png
+direction: down
+
+title: |md
+  # Chaos Pub: how the game uses AWS Emulator
+  Everything in the video runs on one laptop: no AWS account, no network, no Docker.
+| {near: top-center}
+
+player: You, the bartender {shape: person}
+
+browser: Browser at 127.0.0.1:5173 {
+  web: React + three.js scene and HUD\nSpace take order · Enter serve · click settle\n1 to 4 accept a drink · H happy hour
+  web.style.fill: "#fff4dd"
+}
+
+server: Back office, Node 22 at 127.0.0.1:8787 {
+  game: Game loop, 10 ticks a second\npatrons, BAC bands, chaos, scoring
+  sdk: AWS SDK for JavaScript v3\none HTTPS agent trusting the emulator's own CA bundle\nendpoint and keys read from the files the emulator writes at start
+  game -> sdk
+}
+
+emu: AWS Emulator 1.0.54, one process at 127.0.0.1:9297, state in memory {
+  style.fill: "#f3f7ff"
+  grid-columns: 4
+  grid-gap: 40
+
+  # Filled column by column: each column pairs a resource with the one it works with.
+  orders: SQS FIFO orders queue\ngroup = patron, visibility 8 s\nevery order: SendMessage\nSpace: ReceiveMessage\nEnter: DeleteMessage {shape: queue}
+  walkouts: SQS FIFO walkouts queue, the DLQ\nreceive 4: SendMessage by hand\n(redrive policy stored, not applied)\npolled every 2 s {shape: queue}
+  tabs: DynamoDB tabs table\narrival: PutItem\nEnter: conditional UpdateItem, charge once\nclick: settle {shape: cylinder}
+  receipts: S3 receipts bucket, versioned\nEnter: PutObject receipt\nwall: ListObjectsV2, GetObject {shape: cylinder}
+  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron {shape: hexagon}
+  ann: SQS announcements queue, standard\nthe rule's target · the back office reads it\nand sends a free round per patron {shape: queue}
+  cw: CloudWatch metrics + alarm\nevery 5 s: PutMetricData\nDescribeAlarms drives the inspector {shape: page}
+  legend: Not implemented on 1.0.54,\nworked around in the game:\nredrive, PurgeQueue,\nChangeMessageVisibility, S3 CORS {shape: text; style.font-size: 14}
+}
+
+player -> browser: keys and clicks
+browser <-> server: WebSocket snapshots and commands\n(Vite proxies /ws and /receipt)
+server.sdk -> emu: HTTPS, signed with the vended keys
