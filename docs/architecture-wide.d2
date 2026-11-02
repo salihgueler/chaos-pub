@@ -1,5 +1,5 @@
-# Chaos Pub architecture, wide (left to right) version for slides and chat. Render with D2:
-#   d2 --sketch --layout elk --theme 201 docs/architecture-wide.d2 docs/architecture-wide.png
+# Chaos Pub architecture, AWS-style (white background, official service icons), left to right.
+# Render with D2:  d2 --layout elk docs/architecture-wide.d2 docs/architecture-wide.png
 direction: right
 
 title: |md
@@ -7,61 +7,85 @@ title: |md
   One laptop. No AWS account, no network, no Docker. Every drink is an SQS message.
 | {near: top-center}
 
-player: You, the bartender {
-  shape: person
-  style.fill: "#f2a93b"
-  style.stroke: "#d9a84a"
-  style.font-color: "#f7f1e3"
+player: You, the bartender\nLeft Right walk the bar · Space picks up\nEnter serves or settles · 1 to 4 drink · H happy hour {
+  shape: image
+  icon: https://icons.terrastruct.com/aws%2F_General%2FUser_light-bg.svg
+  width: 110
+  height: 110
 }
 
-browser: Browser · 127.0.0.1:5173 {
-  grid-columns: 1
-  grid-gap: 16
-  style.fill: "#2b1d12"
-  style.stroke: "#d9a84a"
-  web: React + three.js\nbar scene and HUD {
-    style.fill: "#fff4dd"
-    style.font-color: "#1a120c"
-  }
-  keys: Left Right walk the bar\nSpace picks up the ticket in front\nEnter serves or settles\n1 to 4 take a drink · H happy hour {
-    style.fill: "#3a2816"
-    style.stroke: "#d9a84a"
-    style.font-color: "#f7f1e3"
-    style.font-size: 14
-  }
+browser: Browser · 127.0.0.1:5173\nReact + three.js bar scene and HUD\nnever holds a credential {
+  shape: image
+  icon: https://icons.terrastruct.com/aws%2F_General%2FClient_light-bg.svg
+  width: 110
+  height: 110
 }
 
-server: Back office · Node 22 on 127.0.0.1:8787 {
-  grid-columns: 1
-  grid-gap: 16
-  style.fill: "#1f2a3a"
-  style.stroke: "#8fb3ff"
-  game: Game loop, 10 ticks a second\npatrons, BAC, chaos, scoring\nticket rail: at most two orders at a time {
-    style.fill: "#e9eef8"
-    style.font-color: "#1a120c"
-  }
-  sdk: AWS SDK for JavaScript v3\none HTTPS agent, trusts the emulator's CA\nkeys from the files it writes at start {
-    style.fill: "#e9eef8"
-    style.font-color: "#1a120c"
-  }
+server: Back office · Node 22 on 127.0.0.1:8787\ngame loop at 10 ticks a second\nAWS SDK for JavaScript v3, one HTTPS agent\ntrusting the emulator's CA, keys from its files {
+  shape: image
+  icon: https://icons.terrastruct.com/aws%2F_General%2FTraditional-server_light-bg.svg
+  width: 110
+  height: 110
 }
 
 emu: AWS Emulator 1.0.54 · one process on 127.0.0.1:9297 · state in memory {
-  style.fill: "#13233a"
-  style.stroke: "#8fb3ff"
+  style.fill: "#f7f8fa"
+  style.stroke: "#232f3e"
+  style.stroke-dash: 4
+  style.font-color: "#232f3e"
   grid-columns: 2
-  grid-gap: 24
+  grid-gap: 36
 
-  orders: SQS FIFO orders queue\ngroup = patron · visibility 8 s\norder: SendMessage · rail: ReceiveMessage\nserve: DeleteMessage {shape: queue; style.fill: "#ffd9b0"; style.font-color: "#1a120c"}
-  tabs: DynamoDB tabs table\narrival: PutItem\nserve: conditional UpdateItem, charge once\nEnter on a bill: settle {shape: cylinder; style.fill: "#d6e4ff"; style.font-color: "#1a120c"}
-  walkouts: SQS FIFO walkouts queue (DLQ)\nreceive 4: SendMessage by hand\n(redrive stored, not applied) · polled every 2 s {shape: queue; style.fill: "#ffd9b0"; style.font-color: "#1a120c"}
-  receipts: S3 receipts bucket, versioned\nserve: PutObject receipt\nwall: ListObjectsV2, GetObject {shape: cylinder; style.fill: "#d6e4ff"; style.font-color: "#1a120c"}
-  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron {shape: hexagon; style.fill: "#f3d6ff"; style.font-color: "#1a120c"}
-  cw: CloudWatch metrics + alarm\nevery 5 s: PutMetricData\nDescribeAlarms drives the inspector {shape: page; style.fill: "#d9f5e3"; style.font-color: "#1a120c"}
-  ann: SQS announcements queue\nthe rule's target · read by the back office,\nthen a free round per patron {shape: queue; style.fill: "#f3d6ff"; style.font-color: "#1a120c"}
-  legend: Not implemented on 1.0.54, worked around:\nredrive · PurgeQueue\nChangeMessageVisibility · S3 CORS {shape: text; style.font-size: 13; style.font-color: "#c9d4ea"}
+  # The grid fills column by column: the left column pairs each queue with what feeds it.
+  orders: SQS FIFO orders queue\ngroup = patron · visibility 8 s\norder: SendMessage · rail: ReceiveMessage · serve: DeleteMessage {
+    shape: image
+    icon: https://icons.terrastruct.com/aws%2FApplication%20Integration%2FAmazon-Simple-Queue-Service-SQS.svg
+    width: 96
+    height: 96
+  }
+  walkouts: SQS FIFO walkouts queue (DLQ)\nreceive 4: SendMessage by hand (redrive stored, not applied)\npolled every 2 s {
+    shape: image
+    icon: https://icons.terrastruct.com/aws%2FApplication%20Integration%2FAmazon-Simple-Queue-Service-SQS.svg
+    width: 96
+    height: 96
+  }
+  tabs: DynamoDB tabs table\narrival: PutItem · serve: conditional UpdateItem, charge once\nEnter on a bill: settle {
+    shape: image
+    icon: https://icons.terrastruct.com/aws%2FDatabase%2FAmazon-DynamoDB.svg
+    width: 96
+    height: 96
+  }
+  receipts: S3 receipts bucket, versioned\nserve: PutObject receipt\nwall: ListObjectsV2, GetObject {
+    shape: image
+    icon: https://icons.terrastruct.com/aws%2FStorage%2FAmazon-Simple-Storage-Service-S3.svg
+    width: 96
+    height: 96
+  }
+  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron\ntarget: the announcements queue {
+    shape: image
+    icon: https://icons.terrastruct.com/aws%2FApplication%20Integration%2FAmazon-EventBridge.svg
+    width: 96
+    height: 96
+  }
+  ann: SQS announcements queue (standard)\nread by the back office,\nthen a free round per patron {
+    shape: image
+    icon: https://icons.terrastruct.com/aws%2FApplication%20Integration%2FAmazon-Simple-Queue-Service-SQS.svg
+    width: 96
+    height: 96
+  }
+  cw: CloudWatch metrics + alarm\nevery 5 s: PutMetricData\nDescribeAlarms drives the inspector {
+    shape: image
+    icon: https://icons.terrastruct.com/aws%2FManagement%20&%20Governance%2FAmazon-CloudWatch.svg
+    width: 96
+    height: 96
+  }
+  legend: Not implemented on 1.0.54, worked around in the game:\nredrive · PurgeQueue · ChangeMessageVisibility · S3 CORS {
+    shape: text
+    style.font-size: 13
+    style.font-color: "#545b64"
+  }
 }
 
-player -> browser: keys and clicks {style.stroke: "#d9a84a"}
-browser <-> server: WebSocket\n10 snapshots a second {style.stroke: "#d9a84a"}
-server -> emu: HTTPS, signed\nwith the vended keys {style.stroke: "#8fb3ff"; style.stroke-width: 2}
+player -> browser: keys and clicks {style.stroke: "#232f3e"}
+browser <-> server: WebSocket, 10 snapshots a second {style.stroke: "#232f3e"}
+server -> emu: HTTPS, SigV4 with the vended keys {style.stroke: "#ff9900"; style.stroke-width: 3}
