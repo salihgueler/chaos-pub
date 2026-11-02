@@ -72,8 +72,8 @@ Every 25 seconds or so a patron offers you one for yourself; answer with 1 to 4 
 Found by this project's tests and recorded in `PRD.md` section 8:
 
 - EventBridge delivers to **standard** SQS queues only. A FIFO target delivers nothing; input transformers are not applied. Happy hour therefore goes to a standard queue and the back office fans out per patron.
-- The SQS **redrive policy is stored but never applied**: the receive count climbs past `maxReceiveCount` and nothing reaches the DLQ. The game walks the patron out itself at receive 4.
-- `ChangeMessageVisibility` and `PurgeQueue` are `NotImplemented`. A refused drink waits out the timeout; startup drains stale orders by receive-and-delete.
+- The SQS **redrive policy is stored but never applied**: the receive count climbs past `maxReceiveCount` and nothing reaches the DLQ. The game walks the patron out itself at receive 4. It also polls the walkouts queue every 2 seconds, because mainline has fixed this: on a build that applies redrive the fourth receive returns nothing and the order is already in the DLQ, so the poll is how the patron still walks out (D37).
+- `ChangeMessageVisibility` and `PurgeQueue` are `NotImplemented` (HTTP 501). A refused drink waits out the timeout; startup drains stale orders by receive-and-delete.
 - Content-based deduplication **works**, which is why every order body carries a per-night nonce.
 - S3 sends **no CORS headers** even after `PutBucketCors`, so the browser cannot fetch a presigned URL cross-origin; the back office fetches receipts and serves them same-origin.
 - CloudWatch alarms **do evaluate** (`OK` to `ALARM` with an AWS-worded reason) and `GetMetricStatistics` returns what was put. The inspector in the corner is that alarm.

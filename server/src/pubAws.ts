@@ -43,6 +43,12 @@ export interface ReceivedOrder extends OrderBody {
   readonly receiveCount: number;
 }
 
+/** A message on the walkouts queue: the order body, however it got there. */
+export interface WalkoutRecord extends OrderBody {
+  readonly messageId: string;
+  readonly receiptHandle: string;
+}
+
 export type TabStatus = "OPEN" | "SETTLED" | "WALKED_OUT";
 
 export interface Tab {
@@ -146,10 +152,11 @@ export class PubAws {
   /**
    * The redrive policy is stored but not applied on 1.0.54 (fidelity 5), so the game
    * moves an order to the walkouts queue itself once it has been received
-   * maxReceiveCount+1 times. Same end state as a real DLQ, done by hand.
+   * maxReceiveCount+1 times. Same end state as a real DLQ, done by hand. Returns the
+   * walkouts message id so the game can tell its own entries from redriven ones.
    */
-  async walkOut(order: ReceivedOrder): Promise<void> {
-    await this.aws.sqs.send(
+  async walkOut(order: ReceivedOrder): Promise<string> {
+    const r = await this.aws.sqs.send(
       new SendMessageCommand({
         QueueUrl: this.walkoutsQueueUrl,
         MessageGroupId: order.patronId,
@@ -158,10 +165,59 @@ export class PubAws {
       }),
     );
     await this.completeOrder(order.receiptHandle);
+    return r.MessageId ?? "";
   }
 
+  /**
+   * Read the walkouts queue without consuming it. On a build that applies the redrive
+   * policy, SQS moves an order here on its own at receive maxReceiveCount+1 and the
+   * game never sees that receive, so this is how it finds out. `VisibilityTimeout: 0`
+   * asks for the messages to stay visible; the queue remains the record of the night's
+   * walkouts and `walkoutsDepth` counts in-flight messages too in case a build ignores
+   * the per-receive timeout.
+   */
+  async peekWalkouts(): Promise<readonly WalkoutRecord[]> {
+    const r = await this.aws.sqs.send(
+      new ReceiveMessageCommand({ QueueUrl: this.walkoutsQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0, VisibilityTimeout: 0 }),
+    );
+    const out: WalkoutRecord[] = [];
+    for (const m of r.Messages ?? []) {
+      if (!m.Body || !m.ReceiptHandle) continue;
+      try {
+        const body = JSON.parse(m.Body) as OrderBody;
+        out.push({ ...body, messageId: m.MessageId ?? "", receiptHandle: m.ReceiptHandle });
+      } catch {
+        // not an order body; leave it for whoever put it there
+      }
+    }
+    return out;
+  }
+
+  /** Remove one walkouts message (an entry from a night that is over). */
+  async forgetWalkout(receiptHandle: string): Promise<void> {
+    await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.walkoutsQueueUrl, ReceiptHandle: receiptHandle }));
+  }
+
+  /** Fresh start: empty the walkouts queue by receive-and-delete (no PurgeQueue on 1.0.54). */
+  async drainWalkouts(): Promise<number> {
+    let n = 0;
+    for (;;) {
+      const r = await this.aws.sqs.send(
+        new ReceiveMessageCommand({ QueueUrl: this.walkoutsQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0 }),
+      );
+      const messages = r.Messages ?? [];
+      if (messages.length === 0) return n;
+      for (const m of messages) {
+        if (m.ReceiptHandle) await this.forgetWalkout(m.ReceiptHandle);
+        n += 1;
+      }
+    }
+  }
+
+  /** Everything on the walkouts queue, visible or in flight (a peek must not change the count). */
   async walkoutsDepth(): Promise<number> {
-    return (await this.queueDepth(this.walkoutsQueueUrl)).visible;
+    const d = await this.queueDepth(this.walkoutsQueueUrl);
+    return d.visible + d.inFlight;
   }
 
   /**

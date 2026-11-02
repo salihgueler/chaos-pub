@@ -5,6 +5,7 @@
  * settle and leave.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { SendMessageCommand } from "@aws-sdk/client-sqs";
 import type { GameEvent } from "@chaos-pub/shared";
 import { startEmulator, type RunningEmulator } from "./emulator-harness.js";
 import { createClients, resolveEmulator, type AwsClients } from "../src/emulator.js";
@@ -27,6 +28,10 @@ afterAll(async () => {
 });
 
 async function drainOrders(pub: PubAws): Promise<void> {
+  // Every test game here has the same night nonce (the fake clock starts at the same
+  // instant) and patron ids repeat across seeds, so a walkout left by one test would
+  // read as this test's patron. Start each game with both queues empty.
+  await pub.drainWalkouts();
   for (;;) {
     const o = await pub.takeOrder(0);
     if (!o) return;
@@ -168,6 +173,66 @@ describe("core loop", () => {
     await game.tick();
     expect(game.snapshot().patrons.some((p) => p.id === patronId)).toBe(false);
   }, 60_000);
+
+  it("an order that SQS itself moves to the walkouts queue walks the patron out (the redrive path of a newer build)", async () => {
+    // 1.0.54 never applies the redrive policy, so this test plays SQS: it drops the
+    // patron's open order on the walkouts queue the way a real redrive would (same
+    // body, same group) and expects the game to notice without a fourth receive.
+    const clock = new FakeClock();
+    const events: GameEvent[] = [];
+    const pub = new PubAws(aws, resources.ordersQueueUrl, resources.announcementsQueueUrl, resources.walkoutsQueueUrl);
+    await drainOrders(pub);
+    // Not seed 43: the previous test's first order has the same body and the same night
+    // nonce, and content-based dedup would swallow this one within the 5-minute window.
+    const game = new Game(pub, { seed: 44, now: clock.now, emit: (e) => events.push(e) });
+    for (let i = 0; i < 20 && !events.some((e) => e.kind === "arrived"); i++) {
+      clock.advance(1);
+      await game.tick();
+    }
+    const patronId = events.find((e) => e.kind === "arrived")?.patronId ?? "";
+    clock.advance(3);
+    await game.tick();
+    const bubble = game.snapshot().patrons.find((p) => p.id === patronId)?.bubble;
+    expect(bubble).not.toBeNull();
+    // Take the order so the body (with the night nonce) is known, then put the same
+    // body where a redrive would put it and delete the original, as SQS does.
+    const order = await pub.takeOrder(1);
+    expect(order?.patronId).toBe(patronId);
+    if (!order) throw new Error("no order");
+    await aws.sqs.send(
+      new SendMessageCommand({
+        QueueUrl: resources.walkoutsQueueUrl,
+        MessageGroupId: order.patronId,
+        MessageDeduplicationId: `redrive-${order.messageId}`,
+        MessageBody: JSON.stringify({ patronId: order.patronId, drink: order.drink, orderNo: order.orderNo, night: order.night }),
+      }),
+    );
+    await pub.completeOrder(order.receiptHandle);
+    const depthBefore = await pub.walkoutsDepth();
+    expect(depthBefore).toBe(1);
+
+    // Within a few ticks the poll finds it. No fourth receive happened.
+    for (let i = 0; i < 5 && !events.some((e) => e.kind === "walkout"); i++) {
+      clock.advance(1);
+      await game.tick();
+    }
+    const walkout = events.find((e) => e.kind === "walkout" && e.patronId === patronId);
+    expect(walkout?.text).toContain("SQS moved the order");
+    expect(game.snapshot().metrics.walkouts).toBe(1);
+    expect((await pub.readTab(patronId))?.status).toBe("WALKED_OUT");
+    expect(game.fidelityReport().items.find((i) => i.id === 5)?.verdict).toBe("matches");
+    // The queue is still the record of the night: peeking did not consume the entry.
+    expect(await pub.walkoutsDepth()).toBe(1);
+    const visible = (await pub.queueDepth(resources.walkoutsQueueUrl)).visible;
+    process.stdout.write(`[walkouts peek] after ReceiveMessage with VisibilityTimeout 0 the entry is ${visible === 1 ? "visible again (honoured)" : "in flight (per-receive timeout ignored on this build)"}\n`);
+    // Seen once: more ticks do not walk anyone out twice.
+    for (let i = 0; i < 3; i++) {
+      clock.advance(1);
+      await game.tick();
+    }
+    expect(events.filter((e) => e.kind === "walkout").length).toBe(1);
+    expect(game.snapshot().patrons.some((p) => p.id === patronId)).toBe(false);
+  }, 30_000);
 
   it("the whole night runs to 02:00 with the same seed producing the same crowd", async () => {
     const clock = new FakeClock();

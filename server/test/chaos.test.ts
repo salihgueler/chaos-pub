@@ -51,6 +51,7 @@ interface Rig {
 
 /** Visible AND in-flight leftovers from the previous test: drain, wait a timeout, drain again. */
 async function clearQueue(): Promise<void> {
+  await pub.drainWalkouts(); // a walkout from an earlier test would match this test's patron ids
   await pub.drainOrders();
   if ((await pub.queueDepth()).inFlight > 0) {
     await new Promise((res) => setTimeout(res, 8600));

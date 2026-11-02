@@ -63,6 +63,8 @@ async function main(): Promise<void> {
   // emulator runs). PurgeQueue is NotImplemented on this build, so drain by hand.
   const drained = await pub.drainOrders();
   if (drained > 0) log(`drained ${drained} stale orders from the last night (PurgeQueue is not implemented, so receive-and-delete)`);
+  const staleWalkouts = await pub.drainWalkouts();
+  if (staleWalkouts > 0) log(`cleared ${staleWalkouts} walkouts from the last night`);
   const http = createServer();
   const wss = new WebSocketServer({ server: http, path: "/ws" });
   const broadcast = (message: ServerMessage): void => {

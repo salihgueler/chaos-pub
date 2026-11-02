@@ -37,6 +37,7 @@ class FakeClock {
 }
 
 async function freshGame(seed: number): Promise<{ game: Game; clock: FakeClock; events: GameEvent[] }> {
+  await pub.drainWalkouts(); // a walkout from an earlier test would match this test's patron ids
   await pub.drainOrders();
   const clock = new FakeClock();
   const events: GameEvent[] = [];

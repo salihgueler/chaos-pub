@@ -100,6 +100,11 @@ export class Game {
   private tickCount = 0;
   private queueDepth = { visible: 0, inFlight: 0 };
   private lastQueuePoll = 0;
+  private lastWalkoutsPoll = 0;
+  /** Walkouts-queue message ids already acted on (the game's own entries and redriven ones). */
+  private readonly walkoutsSeen = new Set<string>();
+  /** Orders SQS moved to the DLQ on its own tonight (0 on 1.0.54, see fidelity 5). */
+  private redrivenWalkouts = 0;
   private lastWallPoll = -10;
   private lastCloudWatchPoll = -10;
   private wall: readonly ReceiptFrame[] = [];
@@ -162,6 +167,10 @@ export class Game {
     if (t - this.lastQueuePoll > 1) {
       this.lastQueuePoll = t;
       this.queueDepth = await this.aws.queueDepth().catch(() => this.queueDepth);
+    }
+    if (t - this.lastWalkoutsPoll > 2) {
+      this.lastWalkoutsPoll = t;
+      await this.pollWalkouts().catch(() => {});
     }
     if (t - this.lastWallPoll > 3) {
       this.lastWallPoll = t;
@@ -270,7 +279,15 @@ export class Game {
       { id: 2, title: "Message groups interleave", verdict: "matches", note: "a group held in flight did not block another group's delivery (test 2)" },
       { id: 3, title: "Undeleted message reappears after the visibility timeout, group waits", verdict: "matches", note: `redelivered first with count 2 after ${VISIBILITY_TIMEOUT_SECONDS} s (test 3); ${this.metrics.redeliveries} redeliveries tonight` },
       { id: 4, title: "Content-based deduplication", verdict: "matches", note: "identical body within 5 minutes returned the same MessageId (test 4); order bodies carry a per-night nonce" },
-      { id: 5, title: "Redrive to the DLQ at maxReceiveCount", verdict: "differs", note: "policy stored but never applied; receive count climbs past 3 and nothing moves (test 5). The game dead-letters by hand." },
+      {
+        id: 5,
+        title: "Redrive to the DLQ at maxReceiveCount",
+        verdict: this.redrivenWalkouts > 0 ? "matches" : "differs",
+        note:
+          this.redrivenWalkouts > 0
+            ? `SQS moved ${this.redrivenWalkouts} order${this.redrivenWalkouts === 1 ? "" : "s"} to the DLQ itself tonight; the game noticed by polling the walkouts queue`
+            : "policy stored but never applied; receive count climbs past 3 and nothing moves (test 5). The game dead-letters by hand.",
+      },
       { id: 6, title: "Conditional UpdateItem fails and changes nothing", verdict: "matches", note: `ConditionalCheckFailedException on the tab's idempotency set and on status=OPEN (test 6)` },
       { id: 7, title: "EventBridge delivers PutEvents to the SQS target", verdict: "differs", note: this.happyHour.used ? `delivered to the standard queue, ${this.happyHour.delivered} fanned out; a FIFO target and input transformers deliver nothing (test 7)` : "standard-queue target delivers; FIFO target and input transformers do not (test 7); not rung tonight" },
       { id: 8, title: "S3 versioning keeps the previous receipt; presigned GET resolves", verdict: "matches", note: "two versions after an overwrite; presigned GET served the latest (test 8). The emulator sends no CORS headers, so the browser fetches through the back office." },
@@ -389,21 +406,12 @@ export class Game {
       if (!order) return this.event("nothingWaiting", "Nothing waiting");
       const name = this.patronById(order.patronId)?.plan.name ?? order.patronId;
       if (order.receiveCount > MAX_RECEIVE_COUNT) {
-        // The emulator stores the redrive policy but does not apply it, so this is
-        // the game's own dead-letter step: the patron has waited through three
-        // timeouts and leaves without paying.
-        await this.aws.walkOut(order);
-        await this.aws.markWalkout(order.patronId);
-        this.metrics.walkouts += 1;
-        this.bump("Walkouts");
-        const p = this.patronById(order.patronId);
-        if (p) {
-          p.openOrder = null;
-          p.wantsToPay = false;
-          p.leavingAt = this.elapsedSeconds() + 1.5;
-          p.leaveReason = "walkout";
-        }
-        this.event("walkout", `${name} has had enough and walks out without paying`, order.patronId);
+        // 1.0.54 stores the redrive policy but does not apply it, so this is the
+        // game's own dead-letter step: the patron has waited through three timeouts
+        // and leaves without paying. On a build that applies redrive this receive
+        // never returns the message; pollWalkouts() covers that case.
+        this.walkoutsSeen.add(await this.aws.walkOut(order));
+        await this.walkOutPatron(order.patronId, `${name} has had enough and walks out without paying`);
         return;
       }
       this.ticket = { ...order, takenAt: this.elapsedSeconds() };
@@ -416,6 +424,44 @@ export class Game {
       }
     } finally {
       this.busy = false;
+    }
+  }
+
+  /** The patron leaves without paying: tab, metrics, seat. The queue side is already done. */
+  private async walkOutPatron(patronId: string, text: string): Promise<void> {
+    await this.aws.markWalkout(patronId);
+    this.metrics.walkouts += 1;
+    this.bump("Walkouts");
+    const p = this.patronById(patronId);
+    if (p) {
+      p.openOrder = null;
+      p.wantsToPay = false;
+      p.leavingAt = this.elapsedSeconds() + 1.5;
+      p.leaveReason = "walkout";
+    }
+    this.event("walkout", text, patronId);
+  }
+
+  /**
+   * Look at the walkouts queue for orders SQS moved there itself. Nothing arrives this
+   * way on 1.0.54 (the redrive policy is not applied), but mainline has fixed that, and
+   * on such a build the fourth receive returns nothing instead of the message: the
+   * patron would sit forever with an order that is already in the DLQ. Entries from an
+   * earlier night are deleted so the queue stays short enough to read in one receive.
+   */
+  private async pollWalkouts(): Promise<void> {
+    for (const w of await this.aws.peekWalkouts()) {
+      if (this.walkoutsSeen.has(w.messageId)) continue;
+      this.walkoutsSeen.add(w.messageId);
+      if (w.night !== this.night) {
+        await this.aws.forgetWalkout(w.receiptHandle).catch(() => {});
+        continue;
+      }
+      const p = this.patronById(w.patronId);
+      if (!p || p.leavingAt !== null) continue;
+      this.redrivenWalkouts += 1;
+      if (this.ticket?.patronId === w.patronId) this.ticket = null;
+      await this.walkOutPatron(w.patronId, `${p.plan.name} has had enough and walks out without paying (SQS moved the order to the walkouts queue itself)`);
     }
   }
 
