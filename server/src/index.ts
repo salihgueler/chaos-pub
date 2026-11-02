@@ -87,11 +87,20 @@ async function main(): Promise<void> {
     const snap = game.snapshot();
     if (snap.nightOver || snap.bartender.slumped) return;
     if (snap.offer) return game.answerOffer(snap.offer.openedAt % 3 === 0 ? "wine" : "beer"); // greedy, so the chaos shows
+    if (snap.bartender.action !== "idle" || snap.bartender.walking) return;
     const payer = snap.patrons.find((p) => p.wantsToPay);
     if (payer) return game.settle(payer.id);
-    if (snap.bartender.action !== "idle") return;
-    if (snap.ticket) return game.serve();
-    if (snap.patrons.some((p) => p.bubble)) return game.takeOrder(0);
+    // Serve the ticket in hand: walk to its patron, then Enter.
+    if (snap.ticket) {
+      if (snap.ticket.seat !== snap.bartender.stand) return game.walkTo(snap.ticket.seat);
+      return game.act();
+    }
+    // Pick up the ticket closest to going cold: walk there, then Space.
+    const next = [...snap.rail].sort((a, b) => b.visibilityElapsed - a.visibilityElapsed)[0];
+    if (next) {
+      if (next.seat !== snap.bartender.stand) return game.walkTo(next.seat);
+      return game.pickUp();
+    }
     if (!snap.happyHour.used && snap.clockMinutes > 200 && snap.patrons.length >= 3) return game.ringHappyHour();
   };
 
@@ -156,11 +165,14 @@ async function main(): Promise<void> {
         case "echo":
           send(ws, { type: "echo", payload: parsed.payload, receivedAt: Date.now() });
           return;
-        case "takeOrder":
-          void game.takeOrder().catch(fail);
+        case "move":
+          game.move(parsed.dir);
           return;
-        case "serve":
-          void game.serve().catch(fail);
+        case "pickUp":
+          void game.pickUp().catch(fail);
+          return;
+        case "act":
+          void game.act().catch(fail);
           return;
         case "settle":
           void game.settle(parsed.patronId).catch(fail);

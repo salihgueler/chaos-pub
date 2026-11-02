@@ -44,7 +44,12 @@ export function Hud({ send }: Props): React.JSX.Element {
   const offer = snapshot?.closing ? null : (snapshot?.offer ?? null);
   const closed = snapshot?.closing !== null && snapshot?.closing !== undefined;
   const ticket = snapshot?.ticket ?? null;
-  const payer = snapshot?.patrons.find((p) => p.wantsToPay) ?? null;
+  const stand = snapshot?.bartender.stand ?? 2;
+  // D38: the buttons act on the patron in front of the bartender.
+  const front = snapshot?.patrons.find((p) => p.seat === stand && p.mood !== "leaving") ?? null;
+  const railHere = snapshot?.rail.some((k) => front !== null && k.patronId === front.id) ?? false;
+  const serveHere = ticket !== null && front !== null && ticket.patronId === front.id;
+  const payHere = front?.wantsToPay ?? false;
   const bac = snapshot?.bartender.bac ?? 0;
 
   return (
@@ -163,14 +168,18 @@ export function Hud({ send }: Props): React.JSX.Element {
 
       {!closed && (
       <section className="hud__panel hud__panel--bottom actions" aria-label="Bartender actions">
-        <button type="button" className="hud__button" disabled={!ready || !idle || ticket !== null} onClick={() => send({ type: "takeOrder" })}>
-          Take order <kbd>Space</kbd>
+        <button type="button" className="hud__button hud__button--quiet" disabled={!ready || !idle || stand === 0} onClick={() => send({ type: "move", dir: -1 })} aria-label="Move left one stool">
+          <kbd>◀</kbd>
         </button>
-        <button type="button" className="hud__button" disabled={!ready || !idle || ticket === null} onClick={() => ticket && send({ type: "serve", patronId: ticket.patronId })}>
-          Serve <kbd>Enter</kbd>
+        <button type="button" className="hud__button hud__button--quiet" disabled={!ready || !idle || stand === 4} onClick={() => send({ type: "move", dir: 1 })} aria-label="Move right one stool">
+          <kbd>▶</kbd>
         </button>
-        <button type="button" className="hud__button" disabled={!ready || !payer} onClick={() => payer && send({ type: "settle", patronId: payer.id })} title={payer ? `Settle ${payer.name}'s tab` : "Nobody is asking for the bill"}>
-          Settle{payer ? ` ${payer.name}` : ""} <kbd>click</kbd>
+        <button type="button" className="hud__button" disabled={!ready || !idle || !railHere || ticket !== null} onClick={() => send({ type: "pickUp" })} title={railHere ? `Pick up ${front?.name ?? ""}'s ticket` : "Stand in front of a ticket on the bar"}>
+          Pick up <kbd>Space</kbd>
+        </button>
+        <button type="button" className="hud__button" disabled={!ready || !idle || !(serveHere || payHere)} onClick={() => send({ type: "act" })} title={serveHere ? `Serve ${front?.name ?? ""}` : payHere ? `Settle ${front?.name ?? ""}'s tab` : "Serve the patron in front if their ticket is in your hand, or settle them if they hold a bill"}>
+          {payHere && !serveHere ? "Settle" : "Serve"}
+          {front && (serveHere || payHere) ? ` ${front.name}` : ""} <kbd>Enter</kbd>
         </button>
         <span className="actions__divider" aria-hidden="true" />
         <button type="button" className="hud__button hud__button--quiet" disabled={connection !== "open" || !idle} onClick={() => send({ type: "drinkWater" })} title={`Water: BAC -20, costs 2 seconds. Prices: beer £${PRICES.beer.toFixed(2)}, wine £${PRICES.wine.toFixed(2)}, cola £${PRICES.cola.toFixed(2)}.`}>

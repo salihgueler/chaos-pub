@@ -359,6 +359,17 @@ body,
   stroke: var(--hud-red);
 }
 
+/* D38: the ticket in the bartender's hand, lifted off the bar with a brass edge. */
+.ticket--in-hand .ticket__body {
+  box-shadow: 0 0 0 2px var(--hud-brass), 0 4px 10px rgba(0, 0, 0, 0.45);
+}
+
+/* D38: the patron the bartender stands in front of; Space and Enter act on them. */
+.tag--front .tag__name {
+  border-color: var(--hud-brass);
+  box-shadow: 0 0 0 1px var(--hud-brass), 0 2px 8px rgba(217, 168, 74, 0.35);
+}
+
 .ticket__body {
   display: flex;
   flex-direction: column;

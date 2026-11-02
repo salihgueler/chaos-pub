@@ -83,25 +83,38 @@ export class PubAws {
     return r.MessageId ?? "";
   }
 
-  /** PRD 6.4 Take order: long poll, max 1. Behaviour 3 (visibility timeout starts now). */
+  /** One message, long poll. Behaviour 3 (visibility timeout starts now). Used by the tests. */
   async takeOrder(waitSeconds = 1): Promise<ReceivedOrder | null> {
+    return (await this.takeOrders(1, waitSeconds))[0] ?? null;
+  }
+
+  /**
+   * PRD 6.4: the orders the bar can see. One ReceiveMessage for up to `max` messages;
+   * FIFO hands back at most one per message group whose earlier message is not in
+   * flight, so with five patrons this is at most five tickets, each with its own
+   * visibility timeout running from now.
+   */
+  async takeOrders(max = 10, waitSeconds = 0): Promise<readonly ReceivedOrder[]> {
     const r = await this.aws.sqs.send(
       new ReceiveMessageCommand({
         QueueUrl: this.ordersQueueUrl,
-        MaxNumberOfMessages: 1,
+        MaxNumberOfMessages: max,
         WaitTimeSeconds: waitSeconds,
         MessageSystemAttributeNames: ["ApproximateReceiveCount"],
       }),
     );
-    const m = r.Messages?.[0];
-    if (!m?.Body || !m.ReceiptHandle) return null;
-    const body = JSON.parse(m.Body) as OrderBody;
-    return {
-      ...body,
-      messageId: m.MessageId ?? "",
-      receiptHandle: m.ReceiptHandle,
-      receiveCount: Number.parseInt(m.Attributes?.ApproximateReceiveCount ?? "1", 10),
-    };
+    const out: ReceivedOrder[] = [];
+    for (const m of r.Messages ?? []) {
+      if (!m.Body || !m.ReceiptHandle) continue;
+      const body = JSON.parse(m.Body) as OrderBody;
+      out.push({
+        ...body,
+        messageId: m.MessageId ?? "",
+        receiptHandle: m.ReceiptHandle,
+        receiveCount: Number.parseInt(m.Attributes?.ApproximateReceiveCount ?? "1", 10),
+      });
+    }
+    return out;
   }
 
   /** PRD 6.4 Serve, last step. */
@@ -131,7 +144,7 @@ export class PubAws {
    * delivered to the announcements queue and fan each out to the FIFO queue in the
    * patron's own group. Returns how many were fanned out.
    */
-  async fanOutAnnouncements(drinkFor: (patronId: string) => Drink = () => "beer"): Promise<number> {
+  async fanOutAnnouncements(drinkFor: (patronId: string) => Drink = () => "beer", night: number = Date.now() % 1_000_000): Promise<number> {
     const r = await this.aws.sqs.send(
       new ReceiveMessageCommand({ QueueUrl: this.announcementsQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0 }),
     );
@@ -141,7 +154,8 @@ export class PubAws {
       const envelope = JSON.parse(m.Body) as { "detail-type"?: string; detail?: { patronId?: string } };
       const patronId = envelope.detail?.patronId;
       if (envelope["detail-type"] === "HappyHour" && patronId) {
-        await this.sendOrder({ patronId, drink: drinkFor(patronId), orderNo: 0, night: Date.now() % 1_000_000 });
+        // The game's own night nonce: its intake drops orders stamped with another night.
+        await this.sendOrder({ patronId, drink: drinkFor(patronId), orderNo: 0, night });
         n += 1;
       }
       await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.announcementsQueueUrl, ReceiptHandle: m.ReceiptHandle }));

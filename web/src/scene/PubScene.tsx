@@ -58,13 +58,14 @@ interface Props {
 export function PubScene({ send }: Props): React.JSX.Element {
   const snapshot = usePub((s) => s.snapshot);
 
-  // Clicking a patron: serve them if the ticket is theirs, settle if they hold a bill (PRD 6.4).
+  // Clicking a patron holding a bill: walk over and settle (PRD 6.4, D38). Otherwise walk to their stool.
+  const stand = snapshot?.bartender.stand ?? 2;
   const onPatronClick = useCallback(
     (p: PatronState): void => {
       if (p.wantsToPay) send({ type: "settle", patronId: p.id });
-      else send({ type: "serve", patronId: p.id });
+      else if (p.seat !== stand) send({ type: "move", dir: p.seat > stand ? 1 : -1 });
     },
-    [send],
+    [send, stand],
   );
 
   return (
@@ -119,8 +120,10 @@ export function PubScene({ send }: Props): React.JSX.Element {
       <WallLamps />
       <PolaroidWall frames={snapshot?.wall ?? []} />
       {snapshot && <Inspector alarm={forcedAlarm ?? snapshot.cloudwatch.alarm} reason={snapshot.cloudwatch.alarmReason} />}
-      {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} quiet={snapshot.closing !== null} />)}
-      {snapshot?.ticket && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} />}
+      {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} quiet={snapshot.closing !== null} front={p.seat === stand && snapshot.closing === null} />)}
+      {/* Tickets lie on the bar in front of the patron who ordered; the one in hand rides at the bartender's stand. */}
+      {snapshot?.rail.map((k) => <Ticket key={k.orderId} ticket={k} patronName={snapshot.patrons.find((p) => p.id === k.patronId)?.name ?? "?"} />)}
+      {snapshot?.ticket && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} inHand stand={stand} />}
     </Canvas>
   );
 }

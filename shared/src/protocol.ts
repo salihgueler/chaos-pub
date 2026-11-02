@@ -4,7 +4,7 @@
  * the client sends player actions. Nothing here touches AWS types directly.
  */
 
-export const PROTOCOL_VERSION = 1 as const;
+export const PROTOCOL_VERSION = 2 as const; // D38: move, pickUp, act replace takeOrder and serve
 
 export type Drink = "beer" | "wine" | "cola" | "water";
 
@@ -65,6 +65,10 @@ export type PatronReaction = "flinch" | "laugh" | "wrongDrink" | "stare" | "gasp
 export interface TicketState {
   readonly orderId: string;
   readonly patronId: string;
+  /** Stool the patron sits at: where the ticket lies on the bar until it is picked up. */
+  readonly seat: number;
+  /** The patron's order number tonight, matching their bubble; 0 is a happy-hour free round. */
+  readonly orderNo: number;
   readonly drink: Drink;
   readonly receiveCount: number;
   /** Fraction 0..1 of the visibility timeout already elapsed; drives the draining ring. */
@@ -81,9 +85,11 @@ export interface BartenderState {
   /** Seconds left in the slump, 0 when upright. */
   readonly slumpRemaining: number;
   readonly action: BartenderAction;
-  /** Seat the bartender is walking to or serving; null when at the taps. */
-  readonly targetSeat: number | null;
-  /** Fraction 0..1 of the current action already done; drives the walk and pour animation. */
+  /** Stool the bartender stands in front of (0..4). Left and Right move it one stool at a time. */
+  readonly stand: number;
+  /** True for a moment after a step: actions are refused until the walk is done. */
+  readonly walking: boolean;
+  /** Fraction 0..1 of the current action already done; drives the pour animation. */
   readonly actionProgress: number;
 }
 
@@ -174,6 +180,9 @@ export interface Snapshot {
   readonly till: number; // pounds settled
   readonly bartender: BartenderState;
   readonly patrons: readonly PatronState[];
+  /** Orders received from the queue and lying on the bar in front of their patrons, not yet picked up. */
+  readonly rail: readonly TicketState[];
+  /** The one ticket in the bartender's hand. */
   readonly ticket: TicketState | null;
   readonly offer: OfferState | null;
   readonly spills: readonly SpillState[];
@@ -250,8 +259,13 @@ export type ServerMessage = Snapshot | HelloEvent | EchoEvent | ErrorEvent | Gam
 
 export type ClientMessage =
   | { readonly type: "echo"; readonly payload: unknown }
-  | { readonly type: "takeOrder" }
-  | { readonly type: "serve"; readonly patronId: string }
+  /** Left or Right: one stool along the bar. */
+  | { readonly type: "move"; readonly dir: -1 | 1 }
+  /** Space: pick up the ticket lying in front of the patron you stand at. */
+  | { readonly type: "pickUp" }
+  /** Enter: serve the patron in front of you if their ticket is in your hand, or settle them if they hold a bill. */
+  | { readonly type: "act" }
+  /** Click a patron: walk to them, then settle if they hold a bill. */
   | { readonly type: "settle"; readonly patronId: string }
   | { readonly type: "answerOffer"; readonly drink: Drink }
   | { readonly type: "drinkWater" }
@@ -270,8 +284,9 @@ export function isClientMessage(value: unknown): value is ClientMessage {
   const t = (value as { type: unknown }).type;
   return (
     t === "echo" ||
-    t === "takeOrder" ||
-    t === "serve" ||
+    (t === "move" && "dir" in value && ((value as { dir: unknown }).dir === 1 || (value as { dir: unknown }).dir === -1)) ||
+    t === "pickUp" ||
+    t === "act" ||
     t === "settle" ||
     t === "answerOffer" ||
     t === "drinkWater" ||

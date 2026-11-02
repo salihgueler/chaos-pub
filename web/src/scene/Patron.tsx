@@ -3,7 +3,7 @@ import { Html } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
 import type { Drink, PatronReaction, PatronState } from "@chaos-pub/shared";
 import { Glass } from "./characters/Glass";
-import { seatPosition, servePosition, TAPS_POSITION } from "./layout";
+import { seatPosition, servePosition } from "./layout";
 import { ROOM } from "./theme";
 import { usePub } from "../store";
 import { PackFigure } from "./characters/PackFigure";
@@ -54,6 +54,8 @@ interface Props {
   readonly onClick: (patron: PatronState) => void;
   /** Closing time: the card covers the view, so the DOM tags come down. */
   readonly quiet?: boolean;
+  /** The bartender stands at this stool (D38): the tag gets a brass edge so you know who Space and Enter act on. */
+  readonly front?: boolean;
 }
 
 /**
@@ -61,7 +63,7 @@ interface Props {
  * fixed outfit and tints per regular, posture from mood, reactions and gaze from
  * the server. Faces are the pack's own, so mood shows in the body, not the brows.
  */
-function PatronInner({ patron, onClick, quiet = false }: Props): React.JSX.Element {
+function PatronInner({ patron, onClick, quiet = false, front = false }: Props): React.JSX.Element {
   const [x, , z] = seatPosition(patron.seat);
   const facing = Math.atan2(-x, -z); // local +z points at the centre of the horseshoe
   const look = archetypeFor(patron.name, patron.coat, patron.hat);
@@ -81,8 +83,8 @@ function PatronInner({ patron, onClick, quiet = false }: Props): React.JSX.Eleme
   // Gaze (character design 6.4): the server says what to look at, the client works out the angle.
   // Select a primitive: returning servePosition()'s fresh array from the selector made
   // zustand see a new value every render and React loop until it gave up.
-  const serveSeat = usePub((s) => (s.snapshot?.bartender.action === "serving" ? s.snapshot.bartender.targetSeat : null));
-  const bartenderAt = serveSeat !== null ? servePosition(serveSeat) : TAPS_POSITION;
+  const stand = usePub((s) => s.snapshot?.bartender.stand ?? 2);
+  const bartenderAt = servePosition(stand);
   const toLocal = (wx: number, wy: number, wz: number): Gaze => {
     const dx = wx - x;
     const dz = wz - z;
@@ -93,7 +95,7 @@ function PatronInner({ patron, onClick, quiet = false }: Props): React.JSX.Eleme
   };
   const gaze: Gaze =
     patron.look === "bartender" ? toLocal(bartenderAt[0], 1.45, bartenderAt[2])
-    : patron.look === "ticket" ? toLocal(0.75, ROOM.barHeight + 0.07, -(ROOM.barRadius - 0.05))
+    : patron.look === "ticket" ? toLocal(bartenderAt[0], ROOM.barHeight + 0.22, bartenderAt[2]) // the ticket rides in the bartender's hand
     : patron.look === "glass" ? { yaw: 0.25, pitch: 0.4 }
     : "wander";
 
@@ -127,7 +129,7 @@ function PatronInner({ patron, onClick, quiet = false }: Props): React.JSX.Eleme
       {/* Name tag and speech bubble as DOM overlays anchored above the head. */}
       {!quiet && (
       <Html position={[0, headY + 0.5, 0]} center distanceFactor={6} zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
-        <div className="tag">
+        <div className={front ? "tag tag--front" : "tag"}>
           <div className="tag__name">{patron.name}</div>
           {patron.bubble && (
             <div className={`bubble ${patron.bubble.red ? "bubble--red" : ""}`}>
@@ -153,6 +155,7 @@ export const Patron = memo(
   (a, b) =>
     a.onClick === b.onClick &&
     a.quiet === b.quiet &&
+    a.front === b.front &&
     a.patron.id === b.patron.id &&
     a.patron.mood === b.patron.mood &&
     a.patron.wantsToPay === b.patron.wantsToPay &&

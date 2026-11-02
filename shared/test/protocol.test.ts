@@ -25,7 +25,11 @@ describe("drinks", () => {
 describe("isClientMessage", () => {
   it("accepts known types and rejects junk", () => {
     expect(isClientMessage({ type: "echo", payload: 1 })).toBe(true);
-    expect(isClientMessage({ type: "takeOrder" })).toBe(true);
+    expect(isClientMessage({ type: "pickUp" })).toBe(true);
+    expect(isClientMessage({ type: "act" })).toBe(true);
+    expect(isClientMessage({ type: "move", dir: -1 })).toBe(true);
+    expect(isClientMessage({ type: "move", dir: 2 })).toBe(false);
+    expect(isClientMessage({ type: "takeOrder" })).toBe(false); // protocol 1 verb, gone in D38
     expect(isClientMessage({ type: "nope" })).toBe(false);
     expect(isClientMessage(null)).toBe(false);
     expect(isClientMessage("echo")).toBe(false);

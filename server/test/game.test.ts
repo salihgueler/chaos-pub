@@ -32,10 +32,12 @@ async function drainOrders(pub: PubAws): Promise<void> {
   // instant) and patron ids repeat across seeds, so a walkout left by one test would
   // read as this test's patron. Start each game with both queues empty.
   await pub.drainWalkouts();
-  for (;;) {
-    const o = await pub.takeOrder(0);
-    if (!o) return;
-    await pub.completeOrder(o.receiptHandle);
+  await pub.drainOrders();
+  // The previous test's intake may have left messages in flight; they would fill this
+  // game's rail when they come back. Wait them out and drain again.
+  if ((await pub.queueDepth()).inFlight > 0) {
+    await new Promise((r) => setTimeout(r, 8600));
+    await pub.drainOrders();
   }
 }
 
@@ -75,21 +77,44 @@ describe("core loop", () => {
     expect(patron?.bubble).not.toBeNull();
     const wanted = patron?.bubble?.drink;
 
-    // Space: take the order. A ticket appears with the right drink.
-    await game.takeOrder();
+    // The bar pulls the order off the queue by itself: a ticket lies in front of the patron (D38).
+    for (let i = 0; i < 4 && game.snapshot().rail.length === 0; i++) {
+      clock.advance(0.5);
+      await game.tick();
+    }
+    snap = game.snapshot();
+    const onBar = snap.rail.find((k) => k.patronId === patronId);
+    expect(onBar?.drink).toBe(wanted);
+    expect(onBar?.seat).toBe(patron?.seat);
+    expect(onBar?.receiveCount).toBe(1);
+    expect(events.some((e) => e.kind === "orderTaken")).toBe(true);
+
+    // Space from the wrong stool does nothing useful; walk over first.
+    const seat = patron?.seat ?? 0;
+    if (snap.bartender.stand !== seat) {
+      await game.pickUp();
+      expect(game.snapshot().ticket).toBeNull();
+      game.walkTo(seat);
+      expect(game.snapshot().bartender.walking).toBe(true);
+      await game.pickUp(); // still walking: refused
+      expect(game.snapshot().ticket).toBeNull();
+      clock.advance(2);
+      await game.tick();
+    }
+    expect(game.snapshot().bartender.stand).toBe(seat);
+    await game.pickUp();
     snap = game.snapshot();
     expect(snap.ticket?.patronId).toBe(patronId);
     expect(snap.ticket?.drink).toBe(wanted);
-    expect(snap.ticket?.receiveCount).toBe(1);
-    expect(events.some((e) => e.kind === "orderTaken")).toBe(true);
+    expect(snap.rail.some((k) => k.patronId === patronId)).toBe(false);
 
-    // Enter: pour (1 s) then walk (0.8 s), then the charge, receipt and delete happen.
-    await game.serve();
+    // Enter: pour (1 s) then the hand-over (0.4 s), then the charge, receipt and delete happen.
+    await game.act();
     expect(game.snapshot().bartender.action).toBe("pouring");
     clock.advance(1.1);
     await game.tick();
     expect(game.snapshot().bartender.action).toBe("serving");
-    clock.advance(1);
+    clock.advance(0.5);
     await game.tick();
     snap = game.snapshot();
     expect(snap.bartender.action).toBe("idle");
@@ -107,14 +132,18 @@ describe("core loop", () => {
     expect(await pub.takeOrder(0)).toBeNull();
 
     // Serve the rest of their drinks the same way, then they ask for the bill.
-    for (let guard = 0; guard < 40; guard++) {
+    for (let guard = 0; guard < 60; guard++) {
       snap = game.snapshot();
       const p = snap.patrons.find((x) => x.id === patronId);
       if (!p) break;
       if (p.wantsToPay) break;
-      if (p.bubble && !snap.ticket && snap.bartender.action === "idle") {
-        await game.takeOrder(0);
-        if (game.snapshot().ticket) await game.serve();
+      if (snap.bartender.action === "idle" && !snap.bartender.walking) {
+        const mine = snap.rail.find((k) => k.patronId === patronId);
+        if (snap.ticket?.patronId === patronId) await game.act();
+        else if (mine) {
+          if (snap.bartender.stand !== mine.seat) game.walkTo(mine.seat);
+          else await game.pickUp();
+        }
       }
       clock.advance(1);
       await game.tick();
@@ -156,15 +185,22 @@ describe("core loop", () => {
     await game.tick();
     expect(game.snapshot().patrons.find((p) => p.id === patronId)?.bubble).not.toBeNull();
     const before = await pub.walkoutsDepth();
-    // Take the ticket, never serve it, let the real visibility timeout lapse, repeat.
+    // The ticket reaches the bar; nobody picks it up; the real visibility timeout lapses;
+    // the intake receives it again with the next count. Three times.
+    const onBar = (): number => game.snapshot().rail.find((k) => k.patronId === patronId)?.receiveCount ?? 0;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      await game.takeOrder(1);
-      expect(game.snapshot().ticket?.receiveCount).toBe(attempt);
-      // Drop the ticket from the bar without deleting the message (what a forgotten order looks like).
+      for (let i = 0; i < 6 && onBar() !== attempt; i++) {
+        clock.advance(0.5);
+        await game.tick();
+      }
+      expect(onBar()).toBe(attempt);
       await new Promise((r) => setTimeout(r, 8600));
-      (game as unknown as { ticket: unknown }).ticket = null;
+      clock.advance(8.5); // game time catches up: the ticket goes cold on the bar too
     }
-    await game.takeOrder(1);
+    for (let i = 0; i < 6 && !events.some((e) => e.kind === "walkout"); i++) {
+      clock.advance(0.5);
+      await game.tick();
+    }
     expect(events.some((e) => e.kind === "walkout" && e.patronId === patronId)).toBe(true);
     expect(game.snapshot().metrics.walkouts).toBe(1);
     expect((await pub.readTab(patronId))?.status).toBe("WALKED_OUT");
@@ -190,24 +226,17 @@ describe("core loop", () => {
       await game.tick();
     }
     const patronId = events.find((e) => e.kind === "arrived")?.patronId ?? "";
-    clock.advance(3);
-    await game.tick();
-    const bubble = game.snapshot().patrons.find((p) => p.id === patronId)?.bubble;
-    expect(bubble).not.toBeNull();
-    // Take the order so the body (with the night nonce) is known, then put the same
-    // body where a redrive would put it and delete the original, as SQS does.
-    const order = await pub.takeOrder(1);
-    expect(order?.patronId).toBe(patronId);
-    if (!order) throw new Error("no order");
+    // Put an order body where a redrive would put it: same group, the night nonce the game
+    // derives from its start time (Game: startedAt % 1_000_000; the fake clock starts at 1_000_000).
+    const night = 1_000_000 % 1_000_000;
     await aws.sqs.send(
       new SendMessageCommand({
         QueueUrl: resources.walkoutsQueueUrl,
-        MessageGroupId: order.patronId,
-        MessageDeduplicationId: `redrive-${order.messageId}`,
-        MessageBody: JSON.stringify({ patronId: order.patronId, drink: order.drink, orderNo: order.orderNo, night: order.night }),
+        MessageGroupId: patronId,
+        MessageDeduplicationId: `redrive-${patronId}-${Date.now()}`,
+        MessageBody: JSON.stringify({ patronId, drink: "beer", orderNo: 1, night }),
       }),
     );
-    await pub.completeOrder(order.receiptHandle);
     const depthBefore = await pub.walkoutsDepth();
     expect(depthBefore).toBe(1);
 
@@ -240,14 +269,28 @@ describe("core loop", () => {
     const pub = new PubAws(aws, resources.ordersQueueUrl, resources.announcementsQueueUrl, resources.walkoutsQueueUrl);
     await drainOrders(pub);
     const game = new Game(pub, { seed: 7, now: clock.now, emit: (e) => { if (e.kind === "arrived") names.push(e.text); } });
-    // Autopilot: take and serve whenever possible, settle whoever wants to pay.
-    for (let s = 0; s < 240; s++) {
-      clock.advance(1);
+    // Autopilot (the booth's logic, D38): walk to the ticket in hand and serve it, else walk to
+    // the ticket on the bar closest to going cold and pick it up; settle whoever wants to pay.
+    for (let s = 0; s < 480; s++) {
+      clock.advance(0.5);
       await game.tick();
       const snap = game.snapshot();
-      for (const p of snap.patrons) if (p.wantsToPay) await game.settle(p.id);
-      if (!snap.ticket && snap.bartender.action === "idle") await game.takeOrder(0);
-      if (game.snapshot().ticket && game.snapshot().bartender.action === "idle") await game.serve();
+      if (snap.bartender.action !== "idle" || snap.bartender.walking || snap.bartender.slumped) continue;
+      const payer = snap.patrons.find((p) => p.wantsToPay);
+      if (payer) {
+        await game.settle(payer.id);
+        continue;
+      }
+      if (snap.ticket) {
+        if (snap.ticket.seat !== snap.bartender.stand) game.walkTo(snap.ticket.seat);
+        else await game.act();
+        continue;
+      }
+      const next = [...snap.rail].sort((a, b) => b.visibilityElapsed - a.visibilityElapsed)[0];
+      if (next) {
+        if (next.seat !== snap.bartender.stand) game.walkTo(next.seat);
+        else await game.pickUp();
+      }
     }
     const snap = game.snapshot();
     expect(snap.nightOver).toBe(true);

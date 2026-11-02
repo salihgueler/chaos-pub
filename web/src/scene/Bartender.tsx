@@ -2,7 +2,7 @@ import { useRef, useState, Suspense } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Group, Vector3 } from "three";
 import type { BartenderState } from "@chaos-pub/shared";
-import { servePosition, TAPS_POSITION } from "./layout";
+import { servePosition } from "./layout";
 import { usePub } from "../store";
 import { PackFigure } from "./characters/PackFigure";
 import { BARTENDER_OUTFIT } from "./characters/outfits";
@@ -34,7 +34,7 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
   const group = useRef<Group>(null);
   const sway = useRef<Group>(null);
   const reducedMotion = usePub((s) => s.reducedMotion);
-  const target = useRef(new Vector3(...TAPS_POSITION));
+  const target = useRef(new Vector3(...servePosition(state.stand)));
   const wake = useRef({ wasSlumped: false, until: 0 });
   const [waking, setWaking] = useState(false);
   const [walking, setWalking] = useState(false);
@@ -43,7 +43,8 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
     const g = group.current;
     const b = sway.current;
     if (!g || !b) return;
-    const [tx, , tz] = state.action === "serving" && state.targetSeat !== null ? servePosition(state.targetSeat) : TAPS_POSITION;
+    // D38: the bartender stands in front of one stool and walks when Left or Right changes it.
+    const [tx, , tz] = servePosition(state.stand);
     target.current.set(tx, 0, tz);
     const speed = 6 - (state.bac / 100) * 3;
     g.position.lerp(target.current, Math.min(1, dt * speed));
@@ -85,7 +86,7 @@ export function Bartender({ state }: { readonly state: BartenderState }): React.
     right: rightArm,
   };
   return (
-    <group ref={group} position={[...TAPS_POSITION]}>
+    <group ref={group} position={[...servePosition(state.stand)]}>
       {/* Duckboard: the bartender stands 12 cm up so the shoulders clear the 1.1 m bar like a real one's do. */}
       <group ref={sway} position={[0, DUCKBOARD, 0]}>
         {/* Own boundary: a model still loading must not suspend the parent, which would hide the

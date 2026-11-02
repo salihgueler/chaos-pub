@@ -59,6 +59,11 @@ type ActionStep =
   | { kind: "serve"; until: number; ticket: Ticket; drink: Drink; seat: number }
   | { kind: "drinkWater"; until: number };
 
+/** Handing the glass across the bar once poured; the walk happens before, with Left and Right. */
+const HANDOVER_SECONDS = 0.4;
+/** Tickets in play at once (on the bar plus in hand). Two is what one bartender can serve inside an 8 s visibility timeout. */
+const RAIL_SIZE = 2;
+
 /** Test seam: force the next chaos roll instead of using the RNG. Cleared after one use. */
 export type ForcedChaos = "wrongDrink" | "drop" | "forget" | null;
 
@@ -84,7 +89,14 @@ export class Game {
   private seated = new Map<number, SeatedPatron>(); // seat -> patron
   private waiting: PatronPlan[] = []; // arrived, no stool yet
   private nextArrival = 0;
+  /** Received orders lying on the bar in front of their patrons (D38). */
+  private rail: Ticket[] = [];
+  /** The one ticket in hand. */
   private ticket: Ticket | null = null;
+  private lastIntake = -1;
+  /** Stool the bartender stands at; starts in the middle. */
+  private stand = Math.floor(NIGHT.stools / 2);
+  private walkUntil = 0;
   private step: ActionStep | null = null;
   private bac = 0;
   private till = 0;
@@ -155,6 +167,8 @@ export class Game {
     this.bac = Math.max(0, this.bac - NIGHT.bacDecayPerSecond * 0.1);
     await this.arrivals(t);
     await this.patronOrders(t);
+    this.expireTickets(t);
+    await this.intake(t);
     this.offers(t);
     this.wakeUp(t);
     await this.advanceStep(t);
@@ -218,7 +232,7 @@ export class Game {
     const failed = await this.aws.announceHappyHour(seated.map((p) => p.plan.id), "beer");
     // Give the rule a moment, then fan out whatever it delivered to the announcements queue.
     await new Promise((r) => setTimeout(r, 400));
-    const delivered = await this.aws.fanOutAnnouncements((id) => this.seated.get(this.patronById(id)?.seat ?? -1)?.plan.favourite ?? "beer");
+    const delivered = await this.aws.fanOutAnnouncements((id) => this.seated.get(this.patronById(id)?.seat ?? -1)?.plan.favourite ?? "beer", this.night);
     this.happyHour = { ...this.happyHour, path: delivered > 0 ? "fallback-fanout" : "none", delivered };
     for (const p of seated) {
       if (p.openOrder === null) {
@@ -395,36 +409,138 @@ export class Game {
 
   // Player actions -----------------------------------------------------------
 
-  /** Space. `waitSeconds` is the long-poll wait; the UI uses 1, tests use 0. */
-  async takeOrder(waitSeconds = 1): Promise<void> {
-    if (this.isSlumped()) return this.event("handsFull", "...zzz");
-    if (this.busy || this.step) return this.event("handsFull", "Hands full");
-    if (this.ticket) return this.event("handsFull", "A ticket is already on the bar");
+  /**
+   * The bar pulls orders off the queue by itself (PRD 6.4, D38): every half second,
+   * one ReceiveMessage for whatever FIFO will hand over. Each message becomes a ticket
+   * lying on the bar in front of its patron, with the visibility timeout running from
+   * now. The player's job is to get there and pick it up before it goes back.
+   */
+  private async intake(t: number): Promise<void> {
+    if (t - this.lastIntake < 0.5) return;
+    this.lastIntake = t;
+    if (this.busy) return;
+    // Receive only what can be served before the visibility timeout (the SQS consumer
+    // rule): rail plus hand never exceed RAIL_SIZE. The rest stays visible on the queue
+    // and shows in the HUD's "waiting" count and the patrons' bubbles.
+    const room = RAIL_SIZE - this.rail.length - (this.ticket ? 1 : 0);
+    if (room <= 0) return;
     this.busy = true;
     try {
-      const order = await this.aws.takeOrder(waitSeconds);
-      if (!order) return this.event("nothingWaiting", "Nothing waiting");
-      const name = this.patronById(order.patronId)?.plan.name ?? order.patronId;
-      if (order.receiveCount > MAX_RECEIVE_COUNT) {
-        // 1.0.54 stores the redrive policy but does not apply it, so this is the
-        // game's own dead-letter step: the patron has waited through three timeouts
-        // and leaves without paying. On a build that applies redrive this receive
-        // never returns the message; pollWalkouts() covers that case.
-        this.walkoutsSeen.add(await this.aws.walkOut(order));
-        await this.walkOutPatron(order.patronId, `${name} has had enough and walks out without paying`);
-        return;
-      }
-      this.ticket = { ...order, takenAt: this.elapsedSeconds() };
-      if (order.receiveCount > 1) {
-        this.metrics.redeliveries += 1;
-        this.bump("Redeliveries");
-        this.event("redelivered", `Again? ${name}'s ${order.drink}, receive ${order.receiveCount}`, order.patronId);
-      } else {
-        this.event("orderTaken", `${name}: ${order.drink}`, order.patronId);
+      const orders = await this.aws.takeOrders(room, 0);
+      for (const order of orders) {
+        const patron = this.patronById(order.patronId);
+        if (!patron || patron.leavingAt !== null || order.night !== this.night) {
+          // Nobody to serve: the patron has left, or this is a leftover from an earlier
+          // night that the startup drain could not see (it was in flight). The message dies.
+          await this.aws.completeOrder(order.receiptHandle).catch(() => {});
+          continue;
+        }
+        const name = patron.plan.name;
+        if (order.receiveCount > MAX_RECEIVE_COUNT) {
+          // 1.0.54 stores the redrive policy but does not apply it, so this is the
+          // game's own dead-letter step: the patron has waited through three timeouts
+          // and leaves without paying. On a build that applies redrive this receive
+          // never returns the message; pollWalkouts() covers that case.
+          this.walkoutsSeen.add(await this.aws.walkOut(order));
+          await this.walkOutPatron(order.patronId, `${name} has had enough and walks out without paying`);
+          continue;
+        }
+        // The same message again while an older copy is still on the bar or in hand (game
+        // time ran slower than the queue's clock): the new receipt handle is the live one.
+        this.rail = this.rail.filter((k) => k.messageId !== order.messageId);
+        if (this.ticket?.messageId === order.messageId && !this.step) this.ticket = null;
+        this.rail.push({ ...order, takenAt: t });
+        if (order.receiveCount > 1) {
+          this.metrics.redeliveries += 1;
+          this.bump("Redeliveries");
+          this.event("redelivered", `Again? ${name}'s ${order.drink} is back on the bar, receive ${order.receiveCount}`, order.patronId);
+        } else {
+          this.event("orderTaken", `${name} orders a ${order.drink}`, order.patronId);
+        }
       }
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * A ticket nobody served within the visibility timeout is SQS's again: drop it here
+   * and let the intake receive it back with the next count. Behaviour 3 made visible.
+   */
+  private expireTickets(t: number): void {
+    const gone = (k: Ticket): boolean => t - k.takenAt >= VISIBILITY_TIMEOUT_SECONDS;
+    for (const k of this.rail.filter(gone)) {
+      this.event("info", `${this.nameOf(k.patronId)}'s ticket went cold and is back in the queue`, k.patronId);
+    }
+    this.rail = this.rail.filter((k) => !gone(k));
+    if (this.ticket && gone(this.ticket) && !this.step) {
+      this.event("info", `The ticket in your hand went cold; ${this.nameOf(this.ticket.patronId)}'s order is back in the queue`, this.ticket.patronId);
+      this.ticket = null;
+    }
+  }
+
+  /** Left or Right: one stool along the bar. Slower when drunk. */
+  move(dir: -1 | 1): void {
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
+    if (this.step) return this.event("handsFull", "Hands full");
+    const next = Math.max(0, Math.min(NIGHT.stools - 1, this.stand + dir));
+    if (next === this.stand) return;
+    this.stand = next;
+    this.walkUntil = this.elapsedSeconds() + this.walkSeconds() / 2;
+  }
+
+  /** Walk straight to a stool (a click on a patron, the booth autopilot, tests). */
+  walkTo(seat: number): void {
+    if (this.isSlumped() || this.step) return;
+    const target = Math.max(0, Math.min(NIGHT.stools - 1, seat));
+    if (target === this.stand) return;
+    const steps = Math.abs(target - this.stand);
+    this.stand = target;
+    this.walkUntil = this.elapsedSeconds() + (this.walkSeconds() / 2) * steps;
+  }
+
+  private isWalking(): boolean {
+    return this.elapsedSeconds() < this.walkUntil;
+  }
+
+  private patronInFront(): SeatedPatron | undefined {
+    const p = this.seated.get(this.stand);
+    return p && p.leavingAt === null ? p : undefined;
+  }
+
+  /** Space: pick up the ticket lying in front of the patron you stand at. */
+  async pickUp(): Promise<void> {
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
+    if (this.step) return this.event("handsFull", "Hands full");
+    if (this.isWalking()) return this.event("handsFull", "Still walking");
+    const p = this.patronInFront();
+    if (!p) return this.event("nothingWaiting", "Nobody at this stool");
+    const idx = this.rail.findIndex((k) => k.patronId === p.plan.id);
+    if (idx < 0) {
+      if (this.ticket?.patronId === p.plan.id) return this.event("info", `${p.plan.name}'s ticket is already in your hand. Enter serves.`);
+      if (p.wantsToPay) return this.event("info", `${p.plan.name} wants the bill, not a drink. Enter settles.`);
+      if (p.openOrder) return this.event("nothingWaiting", `${p.plan.name}'s order is on its way round (in flight on the queue)`);
+      return this.event("nothingWaiting", `${p.plan.name} has not ordered`);
+    }
+    if (this.ticket) return this.event("handsFull", `One ticket at a time: you are holding ${this.nameOf(this.ticket.patronId)}'s`);
+    const k = this.rail[idx];
+    if (!k) return;
+    this.rail.splice(idx, 1);
+    this.ticket = k;
+    this.event("orderTaken", `${p.plan.name}: ${k.drink}${k.receiveCount > 1 ? ` (receive ${k.receiveCount})` : ""}`, p.plan.id);
+  }
+
+  /** Enter: serve the patron in front if their ticket is in hand, settle them if they hold a bill. */
+  async act(): Promise<void> {
+    if (this.isSlumped()) return this.event("handsFull", "...zzz");
+    if (this.isWalking()) return this.event("handsFull", "Still walking");
+    const p = this.patronInFront();
+    if (!p) return this.event("nothingWaiting", "Nobody at this stool");
+    if (this.ticket?.patronId === p.plan.id) return this.serve();
+    if (p.wantsToPay) return this.settle(p.plan.id);
+    if (this.ticket) return this.event("info", `That is ${this.nameOf(this.ticket.patronId)}'s ticket. Walk over to them.`);
+    if (this.rail.some((k) => k.patronId === p.plan.id)) return this.event("info", `Pick up ${p.plan.name}'s ticket first (Space)`);
+    return this.event("nothingWaiting", `${p.plan.name} is not waiting for anything`);
   }
 
   /** The patron leaves without paying: tab, metrics, seat. The queue side is already done. */
@@ -466,11 +582,13 @@ export class Game {
   }
 
   /** Enter, or click the patron. */
+  /** Pour and hand over the ticket in hand. Only in front of its patron. */
   async serve(): Promise<void> {
     if (this.isSlumped()) return this.event("handsFull", "...zzz");
     if (this.busy || this.step) return this.event("handsFull", "Hands full");
+    if (this.isWalking()) return this.event("handsFull", "Still walking");
     const ticket = this.ticket;
-    if (!ticket) return this.event("nothingWaiting", "No ticket on the bar; take an order first");
+    if (!ticket) return this.event("nothingWaiting", "Nothing in your hand; pick up a ticket first (Space)");
     const patron = this.patronById(ticket.patronId);
     if (!patron || patron.leavingAt !== null) {
       // The patron has gone; the message dies with them.
@@ -478,17 +596,21 @@ export class Game {
       this.ticket = null;
       return this.event("info", "That patron has left");
     }
+    if (patron.seat !== this.stand) return this.event("info", `Walk over to ${patron.plan.name} (stool ${patron.seat + 1}) to serve them`);
     const drink = this.chaosWrongDrink(ticket.drink);
     const pourSeconds = this.pourSeconds();
     this.step = { kind: "pour", until: this.elapsedSeconds() + pourSeconds, ticket, drink };
   }
 
-  /** Click a patron holding a bill. */
+  /** Click a patron holding a bill, or Enter in front of them: walk over and settle. */
   async settle(patronId: string): Promise<void> {
     if (this.isSlumped()) return this.event("handsFull", "...zzz");
     if (this.busy) return;
     const patron = this.patronById(patronId);
     if (!patron) return this.event("info", "Nobody by that name at the bar");
+    // A patron already on their way out falls through to the "already settled" shrug.
+    if (!patron.wantsToPay && patron.leavingAt === null) return this.event("info", `${patron.plan.name} has not asked for the bill`);
+    this.walkTo(patron.seat);
     this.busy = true;
     try {
       const amount = await this.aws.settleTab(patronId);
@@ -552,7 +674,8 @@ export class Game {
           this.react("laugh", "nearest");
           return;
         }
-        this.step = { kind: "serve", until: t + this.walkSeconds(), ticket: step.ticket, drink: step.drink, seat };
+        // Already standing in front of them: the hand-over is a reach across the bar.
+        this.step = { kind: "serve", until: t + HANDOVER_SECONDS, ticket: step.ticket, drink: step.drink, seat };
         return;
       }
       case "serve": {
@@ -714,17 +837,18 @@ export class Game {
         owed: p.owed,
         bubble: p.openOrder ? { drink: p.openOrder.drink, orderNo: p.openOrder.orderNo, red: t - p.openOrder.sentAt > p.plan.patienceSeconds } : null,
       }));
-    const ticket: TicketState | null = this.ticket
-      ? {
-          orderId: this.ticket.messageId,
-          patronId: this.ticket.patronId,
-          drink: this.ticket.drink,
-          receiveCount: this.ticket.receiveCount,
-          visibilityElapsed: Math.min(1, (t - this.ticket.takenAt) / VISIBILITY_TIMEOUT_SECONDS),
-        }
-      : null;
+    const ticketState = (k: Ticket): TicketState => ({
+      orderId: k.messageId,
+      patronId: k.patronId,
+      seat: this.patronById(k.patronId)?.seat ?? this.stand,
+      orderNo: k.orderNo,
+      drink: k.drink,
+      receiveCount: k.receiveCount,
+      visibilityElapsed: Math.min(1, (t - k.takenAt) / VISIBILITY_TIMEOUT_SECONDS),
+    });
+    const ticket: TicketState | null = this.ticket ? ticketState(this.ticket) : null;
     const action: BartenderAction = this.step?.kind === "pour" ? "pouring" : this.step?.kind === "serve" ? "serving" : this.step?.kind === "drinkWater" ? "drinking" : "idle";
-    const stepStart = this.step ? this.step.until - (this.step.kind === "pour" ? this.pourSeconds() : this.step.kind === "serve" ? this.walkSeconds() : 2) : 0;
+    const stepStart = this.step ? this.step.until - (this.step.kind === "pour" ? this.pourSeconds() : this.step.kind === "serve" ? HANDOVER_SECONDS : 2) : 0;
     return {
       type: "snapshot",
       tick: this.tickCount,
@@ -738,10 +862,12 @@ export class Game {
         slumped: this.isSlumped(),
         slumpRemaining: this.slumpUntil === null ? 0 : Math.max(0, this.slumpUntil - t),
         action,
-        targetSeat: this.step?.kind === "serve" ? this.step.seat : null,
+        stand: this.stand,
+        walking: this.isWalking(),
         actionProgress: this.step ? Math.min(1, Math.max(0, (t - stepStart) / (this.step.until - stepStart))) : 0,
       },
       patrons,
+      rail: this.rail.map(ticketState),
       ticket,
       offer: this.offer ? { ...this.offer } : null,
       spills: this.spills.map((sp) => ({ id: sp.id, seat: sp.seat, age: t - sp.at })),
@@ -771,8 +897,8 @@ export class Game {
       return;
     }
     if (who === "nearest") {
-      // Nearest to where the bartender stands: the serving seat, else the middle of the arc.
-      const target = this.step?.kind === "serve" ? this.step.seat : 2;
+      // Nearest to where the bartender stands.
+      const target = this.stand;
       const p = seated.filter((s) => s.plan.id !== except).sort((a, b) => Math.abs(a.seat - target) - Math.abs(b.seat - target))[0];
       if (p) p.reaction = { kind, at: t };
       return;

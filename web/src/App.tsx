@@ -13,12 +13,24 @@ export function App(): React.JSX.Element {
       if (e.target instanceof HTMLElement && ["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
       const snap = usePub.getState().snapshot;
       switch (e.key) {
+        case "ArrowLeft":
+        case "a":
+        case "A":
+          e.preventDefault();
+          send({ type: "move", dir: -1 });
+          return;
+        case "ArrowRight":
+        case "d":
+        case "D":
+          e.preventDefault();
+          send({ type: "move", dir: 1 });
+          return;
         case " ":
           e.preventDefault();
-          send({ type: "takeOrder" });
+          send({ type: "pickUp" });
           return;
         case "Enter":
-          if (snap?.ticket) send({ type: "serve", patronId: snap.ticket.patronId });
+          if (snap) send({ type: "act" });
           return;
         case "w":
         case "W":

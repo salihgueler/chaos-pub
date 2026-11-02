@@ -77,19 +77,47 @@ async function rig(seed: number): Promise<Rig> {
   };
 }
 
-/** Serve whatever is waiting once: take, pour, walk, deliver. Returns true if a serve attempt happened. */
-async function serveOnce(r: Rig): Promise<boolean> {
-  const snap = r.game.snapshot();
-  if (!snap.ticket) {
-    await r.game.takeOrder(0);
-    if (!r.game.snapshot().ticket) return false;
-  }
-  await r.game.serve();
-  // Pour up to 3 s, walk up to 1.6 s.
-  for (let i = 0; i < 12 && r.game.snapshot().bartender.action !== "idle"; i++) {
+/** Half-second ticks until the predicate holds or `max` ticks pass. */
+async function tickUntil(r: Rig, pred: () => boolean, max = 12): Promise<boolean> {
+  for (let i = 0; i < max && !pred(); i++) {
     r.clock.advance(0.5);
     await r.game.tick();
   }
+  return pred();
+}
+
+/**
+ * D38: walk to the patron, wait for their ticket to reach the bar (the intake pulls it
+ * off the queue), pick it up. Returns false when no ticket for them showed up.
+ */
+async function pickUpFor(r: Rig, patronId: string): Promise<boolean> {
+  const seat = r.game.snapshot().patrons.find((p) => p.id === patronId)?.seat;
+  if (seat === undefined) return false;
+  r.game.walkTo(seat);
+  r.clock.advance(2); // the walk is at most 4 steps of 0.8 s
+  await r.game.tick();
+  if (!(await tickUntil(r, () => r.game.snapshot().rail.some((k) => k.patronId === patronId) || r.game.snapshot().ticket?.patronId === patronId, 6))) return false;
+  if (r.game.snapshot().ticket?.patronId !== patronId) await r.game.pickUp();
+  return r.game.snapshot().ticket?.patronId === patronId;
+}
+
+/** Enter in front of the patron whose ticket is in hand, then wait out the pour and hand-over. */
+async function serveInHand(r: Rig): Promise<void> {
+  await r.game.act();
+  await tickUntil(r, () => r.game.snapshot().bartender.action === "idle", 12);
+}
+
+/** Serve whatever is waiting once: pick up the first ticket on the bar, pour, hand over. Returns true if a serve attempt happened. */
+async function serveOnce(r: Rig): Promise<boolean> {
+  const snap = r.game.snapshot();
+  const target = snap.ticket?.patronId ?? snap.rail[0]?.patronId;
+  if (!target) {
+    r.clock.advance(0.5);
+    await r.game.tick();
+    return false;
+  }
+  if (!(await pickUpFor(r, target))) return false;
+  await serveInHand(r);
   return true;
 }
 
@@ -166,7 +194,7 @@ describe("wasted: the slump", () => {
     expect(snap.bartender.slumped).toBe(true);
     expect(snap.bartender.band).toBe("wasted");
     expect(r.has("slump")).toBe(true);
-    await r.game.takeOrder(0);
+    await r.game.pickUp();
     expect(r.events.at(-1)?.text).toBe("...zzz");
     expect(r.game.snapshot().ticket).toBeNull();
     r.clock.advance(8.5);
@@ -181,14 +209,19 @@ describe("wasted: the slump", () => {
 describe("drunk effects, each forced once through the test seam and judged by the queue and the tab", () => {
   const VIS_MS = 8600;
 
-  /** Get the first patron's first order onto the bar as a ticket. */
+  /** Get the first patron's first order into the bartender's hand (walk there, wait for the ticket, pick up). */
   async function firstTicket(r: Rig): Promise<string> {
     r.clock.advance(3);
     await r.game.tick();
-    await r.game.takeOrder(1);
-    const ticket = r.game.snapshot().ticket;
-    expect(ticket).not.toBeNull();
-    return ticket?.patronId ?? "";
+    const patronId = r.firstPatron();
+    expect(await pickUpFor(r, patronId)).toBe(true);
+    return patronId;
+  }
+
+  /** After a timeout the same message comes back: the intake puts it on the bar, we pick it up again. */
+  async function pickUpAgain(r: Rig, patronId: string): Promise<void> {
+    await new Promise((res) => setTimeout(res, VIS_MS));
+    expect(await pickUpFor(r, patronId)).toBe(true);
   }
 
   it("wrong drink: the patron refuses, nothing is charged, and the same order comes back after the timeout", async () => {
@@ -196,30 +229,21 @@ describe("drunk effects, each forced once through the test seam and judged by th
     const patronId = await firstTicket(r);
     const wanted = r.game.snapshot().ticket?.drink;
     r.game.forceNextChaos = "wrongDrink";
-    await r.game.serve();
-    for (let i = 0; i < 8 && r.game.snapshot().bartender.action !== "idle"; i++) {
-      r.clock.advance(0.5);
-      await r.game.tick();
-    }
+    await serveInHand(r);
     expect(r.has("wrongDrink")).toBe(true);
     expect(r.has("served")).toBe(false);
     expect((await pub.readTab(patronId))?.drinks).toBe(0);
     expect(r.game.snapshot().ticket).toBeNull();
     // ChangeMessageVisibility is NotImplemented, so the order is in flight until the timeout.
     expect((await pub.queueDepth()).inFlight).toBeGreaterThanOrEqual(1);
-    await new Promise((res) => setTimeout(res, VIS_MS));
-    await r.game.takeOrder(1);
+    await pickUpAgain(r, patronId);
     const back = r.game.snapshot().ticket;
     expect(back?.patronId).toBe(patronId);
     expect(back?.drink).toBe(wanted);
     expect(back?.receiveCount).toBe(2);
     expect(r.has("redelivered")).toBe(true);
     // Served correctly this time: charged once.
-    await r.game.serve();
-    for (let i = 0; i < 8 && r.game.snapshot().bartender.action !== "idle"; i++) {
-      r.clock.advance(0.5);
-      await r.game.tick();
-    }
+    await serveInHand(r);
     expect((await pub.readTab(patronId))?.drinks).toBe(1);
   }, 30_000);
 
@@ -227,19 +251,14 @@ describe("drunk effects, each forced once through the test seam and judged by th
     const r = await rig(102);
     const patronId = await firstTicket(r);
     r.game.forceNextChaos = "drop";
-    await r.game.serve();
-    for (let i = 0; i < 8 && r.game.snapshot().bartender.action !== "idle"; i++) {
-      r.clock.advance(0.5);
-      await r.game.tick();
-    }
+    await serveInHand(r);
     const snap = r.game.snapshot();
     expect(r.has("dropped")).toBe(true);
     expect(snap.metrics.spills).toBe(1);
     expect(snap.spills).toHaveLength(1);
     expect(snap.ticket).toBeNull();
     expect((await pub.readTab(patronId))?.drinks).toBe(0);
-    await new Promise((res) => setTimeout(res, VIS_MS));
-    await r.game.takeOrder(1);
+    await pickUpAgain(r, patronId);
     expect(r.game.snapshot().ticket?.receiveCount).toBe(2);
     // Spills fade after 25 seconds of game time.
     r.clock.advance(26);
@@ -251,26 +270,17 @@ describe("drunk effects, each forced once through the test seam and judged by th
     const r = await rig(103);
     const patronId = await firstTicket(r);
     r.game.forceNextChaos = "forget";
-    await r.game.serve();
-    for (let i = 0; i < 8 && r.game.snapshot().bartender.action !== "idle"; i++) {
-      r.clock.advance(0.5);
-      await r.game.tick();
-    }
+    await serveInHand(r);
     expect(r.has("served")).toBe(true);
     expect(r.has("forgot")).toBe(true);
     const tab1 = await pub.readTab(patronId);
     expect(tab1?.drinks).toBe(1);
     expect((await pub.queueDepth()).inFlight).toBeGreaterThanOrEqual(1);
-    await new Promise((res) => setTimeout(res, VIS_MS));
-    await r.game.takeOrder(1);
+    await pickUpAgain(r, patronId);
     const back = r.game.snapshot().ticket;
     expect(back?.patronId).toBe(patronId);
     expect(back?.receiveCount).toBe(2);
-    await r.game.serve();
-    for (let i = 0; i < 8 && r.game.snapshot().bartender.action !== "idle"; i++) {
-      r.clock.advance(0.5);
-      await r.game.tick();
-    }
+    await serveInHand(r);
     expect(r.has("tabProtected")).toBe(true);
     const tab2 = await pub.readTab(patronId);
     expect(tab2?.drinks).toBe(1);

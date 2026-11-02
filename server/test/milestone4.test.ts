@@ -3,7 +3,7 @@
  * wall, CloudWatch as the scoreboard and the inspector (fidelity 9), and closing time.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { GameEvent } from "@chaos-pub/shared";
+import type { GameEvent, TicketState } from "@chaos-pub/shared";
 import { startEmulator, type RunningEmulator } from "./emulator-harness.js";
 import { createClients, resolveEmulator, type AwsClients } from "../src/emulator.js";
 import { bootstrap, type Resources } from "../src/bootstrap.js";
@@ -49,14 +49,31 @@ async function freshGame(seed: number): Promise<{ game: Game; clock: FakeClock; 
   return { game, clock, events };
 }
 
-async function serveWhateverIsWaiting(game: Game, clock: FakeClock): Promise<void> {
-  await game.takeOrder(0);
-  if (!game.snapshot().ticket) return;
-  await game.serve();
+/**
+ * D38: the intake puts received orders on the bar; serve the first one the way a player
+ * would: walk to that stool, Space, Enter, wait out the pour. Returns the patron served,
+ * or null when nothing was on the bar.
+ */
+async function serveWhateverIsWaiting(game: Game, clock: FakeClock, beforeAct?: (k: TicketState) => Promise<void>): Promise<TicketState | null> {
+  clock.advance(0.5);
+  await game.tick(); // intake
+  const snap = game.snapshot();
+  const k = snap.ticket ?? snap.rail[0];
+  if (!k) return null;
+  game.walkTo(k.seat);
+  for (let i = 0; i < 6 && game.snapshot().bartender.walking; i++) {
+    clock.advance(0.5);
+    await game.tick();
+  }
+  if (!game.snapshot().ticket) await game.pickUp();
+  if (game.snapshot().ticket?.patronId !== k.patronId) return null;
+  if (beforeAct) await beforeAct(k);
+  await game.act();
   for (let i = 0; i < 12 && game.snapshot().bartender.action !== "idle"; i++) {
     clock.advance(0.5);
     await game.tick();
   }
+  return k;
 }
 
 describe("behaviour 9: CloudWatch", () => {
@@ -82,7 +99,10 @@ describe("happy hour", () => {
       await game.tick();
     }
     await serveWhateverIsWaiting(game, clock);
-    await pub.drainOrders(); // clear ordinary orders so the free round is what we take next
+    // Clear ordinary orders so the free round is what reaches the bar next: serve what is
+    // already on the bar (received, so a drain cannot see it), then drain the queue.
+    for (let i = 0; i < 6 && (game.snapshot().rail.length > 0 || game.snapshot().ticket); i++) await serveWhateverIsWaiting(game, clock);
+    await pub.drainOrders();
     const seated = game.snapshot().patrons.filter((p) => p.mood !== "leaving");
     expect(seated.length).toBeGreaterThan(0);
 
@@ -95,20 +115,20 @@ describe("happy hour", () => {
     expect(events.some((e) => e.kind === "happyHour")).toBe(true);
 
     // The free rounds are on the FIFO queue, one per patron, orderNo 0, and cost nothing.
+    // Patrons keep ordering as the clock runs, so ordinary tickets are served along the way;
+    // only the orderNo 0 tickets are the free round, and those must leave the tab unchanged.
     const groups = new Set<string>();
-    for (let i = 0; i < seated.length; i++) {
-      await game.takeOrder(0);
-      const t = game.snapshot().ticket;
-      expect(t).not.toBeNull();
-      if (!t) break;
-      groups.add(t.patronId);
-      const before = (await pub.readTab(t.patronId))?.owed ?? 0;
-      await game.serve();
-      for (let k = 0; k < 12 && game.snapshot().bartender.action !== "idle"; k++) {
-        clock.advance(0.5);
-        await game.tick();
-      }
-      expect((await pub.readTab(t.patronId))?.owed).toBe(before);
+    for (let i = 0; i < seated.length * 8 && groups.size < seated.length; i++) {
+      let owedBefore = 0;
+      const served = await serveWhateverIsWaiting(game, clock, async (k) => {
+        owedBefore = (await pub.readTab(k.patronId))?.owed ?? 0;
+      });
+      // Nothing on the bar: a ticket may have gone cold in game time while SQS still holds
+      // it in flight in real time. Give the queue a real second to catch up.
+      if (!served) await new Promise((res) => setTimeout(res, 1000));
+      if (!served || served.orderNo !== 0) continue;
+      expect((await pub.readTab(served.patronId))?.owed).toBe(owedBefore);
+      groups.add(served.patronId);
     }
     expect(groups.size).toBe(seated.length);
 
