@@ -1,0 +1,67 @@
+# Chaos Pub architecture, wide (left to right) version for slides and chat. Render with D2:
+#   d2 --sketch --layout elk --theme 201 docs/architecture-wide.d2 docs/architecture-wide.png
+direction: right
+
+title: |md
+  # Chaos Pub on AWS Emulator
+  One laptop. No AWS account, no network, no Docker. Every drink is an SQS message.
+| {near: top-center}
+
+player: You, the bartender {
+  shape: person
+  style.fill: "#f2a93b"
+  style.stroke: "#d9a84a"
+  style.font-color: "#f7f1e3"
+}
+
+browser: Browser · 127.0.0.1:5173 {
+  grid-columns: 1
+  grid-gap: 16
+  style.fill: "#2b1d12"
+  style.stroke: "#d9a84a"
+  web: React + three.js\nbar scene and HUD {
+    style.fill: "#fff4dd"
+    style.font-color: "#1a120c"
+  }
+  keys: Left Right walk the bar\nSpace picks up the ticket in front\nEnter serves or settles\n1 to 4 take a drink · H happy hour {
+    style.fill: "#3a2816"
+    style.stroke: "#d9a84a"
+    style.font-color: "#f7f1e3"
+    style.font-size: 14
+  }
+}
+
+server: Back office · Node 22 on 127.0.0.1:8787 {
+  grid-columns: 1
+  grid-gap: 16
+  style.fill: "#1f2a3a"
+  style.stroke: "#8fb3ff"
+  game: Game loop, 10 ticks a second\npatrons, BAC, chaos, scoring\nticket rail: at most two orders at a time {
+    style.fill: "#e9eef8"
+    style.font-color: "#1a120c"
+  }
+  sdk: AWS SDK for JavaScript v3\none HTTPS agent, trusts the emulator's CA\nkeys from the files it writes at start {
+    style.fill: "#e9eef8"
+    style.font-color: "#1a120c"
+  }
+}
+
+emu: AWS Emulator 1.0.54 · one process on 127.0.0.1:9297 · state in memory {
+  style.fill: "#13233a"
+  style.stroke: "#8fb3ff"
+  grid-columns: 2
+  grid-gap: 24
+
+  orders: SQS FIFO orders queue\ngroup = patron · visibility 8 s\norder: SendMessage · rail: ReceiveMessage\nserve: DeleteMessage {shape: queue; style.fill: "#ffd9b0"; style.font-color: "#1a120c"}
+  tabs: DynamoDB tabs table\narrival: PutItem\nserve: conditional UpdateItem, charge once\nEnter on a bill: settle {shape: cylinder; style.fill: "#d6e4ff"; style.font-color: "#1a120c"}
+  walkouts: SQS FIFO walkouts queue (DLQ)\nreceive 4: SendMessage by hand\n(redrive stored, not applied) · polled every 2 s {shape: queue; style.fill: "#ffd9b0"; style.font-color: "#1a120c"}
+  receipts: S3 receipts bucket, versioned\nserve: PutObject receipt\nwall: ListObjectsV2, GetObject {shape: cylinder; style.fill: "#d6e4ff"; style.font-color: "#1a120c"}
+  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron {shape: hexagon; style.fill: "#f3d6ff"; style.font-color: "#1a120c"}
+  cw: CloudWatch metrics + alarm\nevery 5 s: PutMetricData\nDescribeAlarms drives the inspector {shape: page; style.fill: "#d9f5e3"; style.font-color: "#1a120c"}
+  ann: SQS announcements queue\nthe rule's target · read by the back office,\nthen a free round per patron {shape: queue; style.fill: "#f3d6ff"; style.font-color: "#1a120c"}
+  legend: Not implemented on 1.0.54, worked around:\nredrive · PurgeQueue\nChangeMessageVisibility · S3 CORS {shape: text; style.font-size: 13; style.font-color: "#c9d4ea"}
+}
+
+player -> browser: keys and clicks {style.stroke: "#d9a84a"}
+browser <-> server: WebSocket\n10 snapshots a second {style.stroke: "#d9a84a"}
+server -> emu: HTTPS, signed\nwith the vended keys {style.stroke: "#8fb3ff"; style.stroke-width: 2}

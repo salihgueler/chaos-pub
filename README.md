@@ -53,7 +53,7 @@ The browser never talks to AWS. The back office reads the emulator's `config`, `
 
 ![Architecture: browser, back office, and the emulated resources each player action touches](docs/architecture.png)
 
-Source: `docs/architecture.d2` (render with `d2 --sketch --layout elk docs/architecture.d2 docs/architecture.png`).
+Source: `docs/architecture.d2` (render with `d2 --sketch --layout elk docs/architecture.d2 docs/architecture.png`). A wide, dark version for slides is `docs/architecture-wide.png` (source `docs/architecture-wide.d2`, theme 201).
 
 ## Milestones
 
