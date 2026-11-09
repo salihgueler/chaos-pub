@@ -83,7 +83,13 @@ describe("behaviour 9: CloudWatch", () => {
     const sums = await pub.lastMinuteSums(["DrinksServed", "Walkouts"]);
     expect(sums.DrinksServed).toBeGreaterThanOrEqual(4);
     expect(sums.Walkouts).toBeGreaterThanOrEqual(5);
-    const alarm = await pub.alarmState();
+    // The alarm evaluates on its own clock (one run in forty still read INSUFFICIENT_DATA
+    // at 1.5 s on 1.0.265, like AWS before its first evaluation), so poll for up to 10 s.
+    let alarm = await pub.alarmState();
+    for (let i = 0; i < 17 && alarm.state !== "ALARM"; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      alarm = await pub.alarmState();
+    }
     expect(alarm.state).toBe("ALARM");
     expect(alarm.reason).toContain("Threshold Crossed");
     process.stdout.write(`[fidelity 9] alarm ${alarm.state}: ${alarm.reason.slice(0, 80)}\n`);
