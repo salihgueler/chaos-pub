@@ -27,6 +27,7 @@ import {
   type PatronState,
   type Snapshot,
   type TicketState,
+  type Observations,
 } from "@chaos-pub/shared";
 import { Rng } from "./sim/rng.js";
 import { NIGHT, chooseDrink, planNight, realToPubMinutes, type PatronPlan } from "./sim/night.js";
@@ -121,7 +122,14 @@ export class Game {
   private lastCloudWatchPoll = -10;
   private wall: readonly ReceiptFrame[] = [];
   private cloudwatch: CloudWatchView = { alarm: "UNKNOWN", alarmReason: "", lastMinute: null, readAt: 0 };
-  private happyHour: { active: boolean; endsAtMinutes: number; used: boolean; path: "fallback-fanout" | "none"; delivered: number } = {
+  /** What this build was seen to do tonight (D39); null until a path was exercised. */
+  private seen: { redriveApplied: boolean | null; visibilityReturn: boolean | null; purgeQueue: boolean | null; ruleDelivered: boolean | null } = {
+    redriveApplied: null,
+    visibilityReturn: null,
+    purgeQueue: null,
+    ruleDelivered: null,
+  };
+  private happyHour: { active: boolean; endsAtMinutes: number; used: boolean; path: "fallback-fanout" | "direct" | "none"; delivered: number } = {
     active: false,
     endsAtMinutes: 0,
     used: false,
@@ -167,8 +175,10 @@ export class Game {
     this.bac = Math.max(0, this.bac - NIGHT.bacDecayPerSecond * 0.1);
     await this.arrivals(t);
     await this.patronOrders(t);
-    this.expireTickets(t);
-    await this.intake(t);
+    if (!this.nightOver()) {
+      this.expireTickets(t);
+      await this.intake(t);
+    }
     this.offers(t);
     this.wakeUp(t);
     await this.advanceStep(t);
@@ -232,8 +242,20 @@ export class Game {
     const failed = await this.aws.announceHappyHour(seated.map((p) => p.plan.id), "beer");
     // Give the rule a moment, then fan out whatever it delivered to the announcements queue.
     await new Promise((r) => setTimeout(r, 400));
-    const delivered = await this.aws.fanOutAnnouncements((id) => this.seated.get(this.patronById(id)?.seat ?? -1)?.plan.favourite ?? "beer", this.night);
-    this.happyHour = { ...this.happyHour, path: delivered > 0 ? "fallback-fanout" : "none", delivered };
+    const favourite = (id: string): Drink => this.seated.get(this.patronById(id)?.seat ?? -1)?.plan.favourite ?? "beer";
+    let delivered = await this.aws.fanOutAnnouncements(favourite, this.night);
+    this.seen.ruleDelivered = delivered > 0;
+    let path: "fallback-fanout" | "direct" = "fallback-fanout";
+    if (delivered === 0) {
+      // D39: on 1.0.265 the rule delivers nothing to its standard target. PutEvents
+      // accepted the events, so the round still happens: the back office sends it.
+      path = "direct";
+      for (const p of seated) {
+        await this.aws.sendOrder({ patronId: p.plan.id, drink: favourite(p.plan.id), orderNo: 0, night: this.night });
+        delivered += 1;
+      }
+    }
+    this.happyHour = { ...this.happyHour, path, delivered };
     for (const p of seated) {
       if (p.openOrder === null) {
         p.ordersPlaced += 1;
@@ -242,7 +264,9 @@ export class Game {
     }
     this.event(
       "happyHour",
-      `Ding! Happy hour: half price for an hour. ${delivered} free rounds landed via EventBridge, the rule's standard-queue target and a fan-out (FIFO targets do not deliver on this build).${failed ? ` ${failed} events failed.` : ""}`,
+      path === "fallback-fanout"
+        ? `Ding! Happy hour: half price for an hour. ${delivered} free rounds landed via EventBridge, the rule's standard-queue target and a fan-out.${failed ? ` ${failed} events failed.` : ""}`
+        : `Ding! Happy hour: half price for an hour. PutEvents accepted ${seated.length} events but the rule delivered nothing to its queue, so the bar sent the ${delivered} free rounds itself.${failed ? ` ${failed} events failed.` : ""}`,
     );
   }
 
@@ -251,8 +275,12 @@ export class Game {
     this.event("closing", "Last orders, please. Locking up.");
     this.step = null;
     this.offer = null;
-    // No PurgeQueue on this build: drain by receive-and-delete.
-    const drained = await this.aws.drainOrders().catch(() => 0);
+    // PurgeQueue where the build has it (1.0.265), receive-and-delete otherwise (1.0.54).
+    const cleared = await this.aws.clearOrders().catch(() => ({ count: 0, by: "receive-and-delete" as const, purgeSupported: null }));
+    if (cleared.purgeSupported !== null) this.seen.purgeQueue = cleared.purgeSupported;
+    const drained = cleared.count;
+    this.rail = [];
+    this.ticket = null;
     // Open tabs: anyone still here settles up; anyone who was waiting too long is a walkout.
     let settled = 0;
     for (const p of this.seated.values()) {
@@ -278,6 +306,7 @@ export class Game {
       leftWithoutPaying,
       receiptsOnWall,
       drained,
+      drainedBy: cleared.by,
       openTabsSettled: settled,
       score,
       fidelity: this.fidelityReport(),
@@ -296,17 +325,37 @@ export class Game {
       {
         id: 5,
         title: "Redrive to the DLQ at maxReceiveCount",
-        verdict: this.redrivenWalkouts > 0 ? "matches" : "differs",
+        verdict: this.seen.redriveApplied === null ? "unverified" : this.seen.redriveApplied ? "matches" : "differs",
         note:
-          this.redrivenWalkouts > 0
-            ? `SQS moved ${this.redrivenWalkouts} order${this.redrivenWalkouts === 1 ? "" : "s"} to the DLQ itself tonight; the game noticed by polling the walkouts queue`
-            : "policy stored but never applied; receive count climbs past 3 and nothing moves (test 5). The game dead-letters by hand.",
+          this.seen.redriveApplied === null
+            ? "no order reached its fourth receive tonight (test 5 records the build's behaviour)"
+            : this.seen.redriveApplied
+              ? `SQS moved ${this.redrivenWalkouts} order${this.redrivenWalkouts === 1 ? "" : "s"} to the DLQ itself at receive 4; the game noticed by polling the walkouts queue`
+              : "policy stored but never applied: the receive count climbed past 3 and nothing moved (test 5). The game dead-lettered by hand.",
       },
       { id: 6, title: "Conditional UpdateItem fails and changes nothing", verdict: "matches", note: `ConditionalCheckFailedException on the tab's idempotency set and on status=OPEN (test 6)` },
-      { id: 7, title: "EventBridge delivers PutEvents to the SQS target", verdict: "differs", note: this.happyHour.used ? `delivered to the standard queue, ${this.happyHour.delivered} fanned out; a FIFO target and input transformers deliver nothing (test 7)` : "standard-queue target delivers; FIFO target and input transformers do not (test 7); not rung tonight" },
-      { id: 8, title: "S3 versioning keeps the previous receipt; presigned GET resolves", verdict: "matches", note: "two versions after an overwrite; presigned GET served the latest (test 8). The emulator sends no CORS headers, so the browser fetches through the back office." },
+      {
+        id: 7,
+        title: "EventBridge delivers PutEvents to the SQS target",
+        verdict: this.seen.ruleDelivered === null ? "unverified" : "differs",
+        note:
+          this.seen.ruleDelivered === null
+            ? "happy hour not rung tonight (test 7 records the build's behaviour)"
+            : this.seen.ruleDelivered
+              ? `delivered to the standard queue, ${this.happyHour.delivered} fanned out; a FIFO target and input transformers deliver nothing (test 7)`
+              : `PutEvents accepted the events but the rule delivered nothing to its standard queue target; the bar sent the ${this.happyHour.delivered} free rounds itself (test 7)`,
+      },
+      { id: 8, title: "S3 versioning keeps the previous receipt; presigned GET resolves", verdict: "matches", note: "two versions after an overwrite; presigned GET served the latest (test 8). The browser fetches receipts through the back office: a cross-origin fetch fails on the emulator (no CORS headers on 1.0.54; 403 SignatureDoesNotMatch when the request carries an Origin header on 1.0.265)." },
       { id: 9, title: "CloudWatch metrics read back; alarm evaluates", verdict: this.cloudwatch.lastMinute ? "matches" : "unverified", note: `GetMetricStatistics returned PutMetricData sums; alarm ${this.cloudwatch.alarm}${this.cloudwatch.alarmReason ? ` (${this.cloudwatch.alarmReason.slice(0, 60)})` : ""}` },
-      { id: 10, title: "PurgeQueue", verdict: "not-implemented", note: "expected on this build; closing time drained by receive-and-delete. ChangeMessageVisibility is also NotImplemented." },
+      {
+        id: 10,
+        title: "PurgeQueue and ChangeMessageVisibility",
+        verdict: this.seen.purgeQueue === null && this.seen.visibilityReturn === null ? "unverified" : this.seen.purgeQueue === false || this.seen.visibilityReturn === false ? "not-implemented" : "matches",
+        note: [
+          this.seen.purgeQueue === null ? "PurgeQueue: not tried yet (closing time)" : this.seen.purgeQueue ? "PurgeQueue emptied the orders queue at close" : "PurgeQueue is NotImplemented; closing time drained by receive-and-delete",
+          this.seen.visibilityReturn === null ? "ChangeMessageVisibility: no refused or dropped drink tonight" : this.seen.visibilityReturn ? "ChangeMessageVisibility 0 brought refused orders back at once" : "ChangeMessageVisibility is NotImplemented; refused orders waited out the timeout",
+        ].join(". "),
+      },
     ];
     return { build: this.emulatorBuild, items, matched: items.filter((i) => i.verdict === "matches").length, total: items.length };
   }
@@ -441,6 +490,7 @@ export class Game {
           // game's own dead-letter step: the patron has waited through three timeouts
           // and leaves without paying. On a build that applies redrive this receive
           // never returns the message; pollWalkouts() covers that case.
+          this.seen.redriveApplied = false;
           this.walkoutsSeen.add(await this.aws.walkOut(order));
           await this.walkOutPatron(order.patronId, `${name} has had enough and walks out without paying`);
           continue;
@@ -543,6 +593,18 @@ export class Game {
     return this.event("nothingWaiting", `${p.plan.name} is not waiting for anything`);
   }
 
+  /** Ask SQS for a message back now; records whether the build can (D39). */
+  private async giveBack(receiptHandle: string): Promise<boolean> {
+    const ok = await this.aws.returnOrder(receiptHandle).catch(() => false);
+    this.seen.visibilityReturn = ok;
+    return ok;
+  }
+
+  /** What this build was observed to do tonight; tests and the fidelity report read it. */
+  observations(): Observations {
+    return { ...this.seen };
+  }
+
   /** The patron leaves without paying: tab, metrics, seat. The queue side is already done. */
   private async walkOutPatron(patronId: string, text: string): Promise<void> {
     await this.aws.markWalkout(patronId);
@@ -576,7 +638,9 @@ export class Game {
       const p = this.patronById(w.patronId);
       if (!p || p.leavingAt !== null) continue;
       this.redrivenWalkouts += 1;
+      this.seen.redriveApplied = true;
       if (this.ticket?.patronId === w.patronId) this.ticket = null;
+      this.rail = this.rail.filter((k) => k.patronId !== w.patronId);
       await this.walkOutPatron(w.patronId, `${p.plan.name} has had enough and walks out without paying (SQS moved the order to the walkouts queue itself)`);
     }
   }
@@ -667,9 +731,11 @@ export class Game {
           this.till = Math.max(0, this.till - 2.0);
           this.spillSeq += 1;
           this.spills.push({ id: `spill-${this.spillSeq}`, seat, at: t });
-          // The order stays in flight; its ring runs down and the ticket comes back.
+          // The order is not deleted: it comes back at once if the build honours
+          // ChangeMessageVisibility 0, otherwise after its timeout.
           this.ticket = null;
-          this.event("dropped", `Crash. ${step.drink} all over the floor. Breakage £2.00; the order will come back round.`, step.ticket.patronId);
+          const atOnce = await this.giveBack(step.ticket.receiptHandle);
+          this.event("dropped", `Crash. ${step.drink} all over the floor. Breakage £2.00; the order will come back round${atOnce ? " straight away" : ""}.`, step.ticket.patronId);
           this.react("flinch", "all");
           this.react("laugh", "nearest");
           return;
@@ -704,9 +770,11 @@ export class Game {
           this.event("wrongDrink", `${name} looks at the beer in the wine glass, shrugs, and drinks it anyway.`, ticket.patronId);
           // Falls through: served as beer at beer price.
         } else {
-          // Refused: the glass goes back, the message is NOT deleted, redelivery after the
-          // timeout. ChangeMessageVisibility is NotImplemented on 1.0.54, so the ring runs down.
-          this.event("wrongDrink", `${name}: "That's a ${drink}. I asked for a ${ticket.drink}." The order will come back round.`, ticket.patronId);
+          // Refused: the glass goes back and the message is NOT deleted. The game asks
+          // SQS for it back at once (ChangeMessageVisibility 0, works on 1.0.265); on a
+          // build without it (1.0.54) the ring runs down and it returns after the timeout.
+          const atOnce = await this.giveBack(ticket.receiptHandle);
+          this.event("wrongDrink", `${name}: "That's a ${drink}. I asked for a ${ticket.drink}." The order will come back round${atOnce ? " straight away" : " after the timeout"}.`, ticket.patronId);
           this.react("wrongDrink", ticket.patronId);
           this.ticket = null;
           return;

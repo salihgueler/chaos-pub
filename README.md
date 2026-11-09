@@ -71,15 +71,15 @@ You stand in front of one stool; Left and Right (or A and D) walk you along the 
 
 Every 25 seconds or so a patron offers you one for yourself; answer with 1 to 4 (beer, wine, cola, water), and you cannot refuse. Tipsy (BAC 30) pours slower and sometimes picks the wrong drink, which the patron refuses, so the order comes back after the 8-second timeout. Drunk (60) drops glasses (£2.00 breakage, a spill on the floor) and sometimes forgets to delete a served order; when it comes back the tab's idempotency condition refuses the second charge. Wasted (85) is an 8-second slump: nothing gets served, patrons stack up. Water is always -20. H rings happy hour once a night: a free round for everyone through EventBridge and half-price ales and wine for a pub hour. The picture wall on the right shows the newest receipts from S3; click one to read it. At 02:00 the closing screen shows the score and how many of the ten emulator behaviours matched AWS. M turns sound on (clinks, a pour, a glass breaking, the happy hour bell; all synthesised, off by default). Reduced motion turns off the lamp sway, the camera tilt and the bartender's wobble.
 
-## What the emulator cannot do here (build 1.0.54)
+## What the emulator does differently here (build 1.0.265, with 1.0.54 for comparison)
 
-Found by this project's tests and recorded in `PRD.md` section 8:
+Found by this project's tests and recorded in `PRD.md` section 8. The game probes each of these at runtime and reports what it saw on the closing screen (D39), so it runs on either build.
 
-- EventBridge delivers to **standard** SQS queues only. A FIFO target delivers nothing; input transformers are not applied. Happy hour therefore goes to a standard queue and the back office fans out per patron.
-- The SQS **redrive policy is stored but never applied**: the receive count climbs past `maxReceiveCount` and nothing reaches the DLQ. The game walks the patron out itself at receive 4. It also polls the walkouts queue every 2 seconds, because mainline has fixed this: on a build that applies redrive the fourth receive returns nothing and the order is already in the DLQ, so the poll is how the patron still walks out (D37).
-- `ChangeMessageVisibility` and `PurgeQueue` are `NotImplemented` (HTTP 501). A refused drink waits out the timeout; startup drains stale orders by receive-and-delete.
-- Content-based deduplication **works**, which is why every order body carries a per-night nonce.
-- S3 sends **no CORS headers** even after `PutBucketCors`, so the browser cannot fetch a presigned URL cross-origin; the back office fetches receipts and serves them same-origin.
+- EventBridge **rule to SQS target**: on 1.0.54 a standard queue target delivered (FIFO targets and input transformers did not); on 1.0.265 `PutEvents` is accepted but **nothing reaches the queue**. Happy hour still happens: when the announcements queue stays empty the back office sends the free round itself.
+- SQS **redrive policy**: stored but never applied on 1.0.54 (the game walked the patron out itself at receive 4); **applied on 1.0.265** (the fourth receive never returns the message; the game finds it by polling the walkouts queue every 2 seconds, D37).
+- `ChangeMessageVisibility` and `PurgeQueue`: `NotImplemented` (HTTP 501) on 1.0.54; **both work on 1.0.265**. A refused or dropped drink comes back on the bar at once instead of after the 8-second timeout; startup and closing time purge the orders queue instead of receive-and-delete. The game tries each and falls back.
+- Content-based deduplication **works** on both, which is why every order body carries a per-night nonce.
+- S3 cross-origin fetch of a presigned URL fails on both, for different reasons: 1.0.54 sent **no CORS headers** after `PutBucketCors`; 1.0.265 answers **403 `SignatureDoesNotMatch` whenever the request carries an `Origin` header** (`X-Amz-SignedHeaders=host`; other unsigned headers are fine). `OPTIONS` preflight is 501 on both. The back office fetches receipts and serves them same-origin.
 - CloudWatch alarms **do evaluate** (`OK` to `ALARM` with an AWS-worded reason) and `GetMetricStatistics` returns what was put. The inspector in the corner is that alarm.
 
 Avoided by design: SNS (fan-out does not deliver), Lambda (no code runs), Kinesis, DynamoDB TTL, S3 Range reads. Everything else the game calls was probed first with the AWS Emulator skill's `probe.py`.

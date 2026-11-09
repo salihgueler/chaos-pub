@@ -247,7 +247,9 @@ function Closing({ summary, nextNightIn }: { readonly summary: ClosingSummary; r
           <dt>Receipts on the wall</dt>
           <dd>{summary.receiptsOnWall}</dd>
           <dt>Orders drained at close</dt>
-          <dd>{summary.drained} <span className="closing__muted">(receive-and-delete; PurgeQueue is not implemented)</span></dd>
+          <dd>
+            {summary.drained} <span className="closing__muted">({summary.drainedBy === "purge" ? "PurgeQueue" : "receive-and-delete"})</span>
+          </dd>
           <dt>Tabs settled at the door</dt>
           <dd>{summary.openTabsSettled}</dd>
         </dl>

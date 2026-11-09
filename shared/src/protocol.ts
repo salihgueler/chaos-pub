@@ -137,9 +137,26 @@ export interface HappyHourState {
   readonly active: boolean;
   readonly endsAt: number; // pub clock minutes
   readonly used: boolean;
-  /** How the free round reached the queue; a finding for the emulator team. */
-  readonly path: "fallback-fanout" | "none";
+  /**
+   * How the free round reached the queue; a finding for the emulator team.
+   * `fallback-fanout`: the rule delivered to the standard queue and the back office fanned out (1.0.54).
+   * `direct`: the rule delivered nothing, so the back office sent the round itself (1.0.265).
+   * `none`: not rung yet.
+   */
+  readonly path: "fallback-fanout" | "direct" | "none";
   readonly delivered: number;
+}
+
+/** What the running build was observed to do; null until the night exercised that path. */
+export interface Observations {
+  /** SQS moved an order to the DLQ itself (true) or the game had to at receive 4 (false). */
+  readonly redriveApplied: boolean | null;
+  /** ChangeMessageVisibility 0 worked (true) or answered NotImplemented (false). */
+  readonly visibilityReturn: boolean | null;
+  /** PurgeQueue worked (true) or the drain fell back to receive-and-delete (false). */
+  readonly purgeQueue: boolean | null;
+  /** The EventBridge rule delivered to its standard SQS target (true) or nothing arrived (false). */
+  readonly ruleDelivered: boolean | null;
 }
 
 /** PRD 6.9: what the closing screen shows. */
@@ -149,7 +166,9 @@ export interface ClosingSummary {
   readonly walkouts: number;
   readonly leftWithoutPaying: number; // walkouts queue depth, read from SQS
   readonly receiptsOnWall: number; // counted from S3
-  readonly drained: number; // orders cleared by receive-and-delete
+  readonly drained: number; // orders cleared at close
+  /** PurgeQueue when the build has it, receive-and-delete otherwise. */
+  readonly drainedBy: "purge" | "receive-and-delete";
   readonly openTabsSettled: number;
   readonly score: number;
   readonly fidelity: FidelityReport;

@@ -122,8 +122,8 @@ export function PubScene({ send }: Props): React.JSX.Element {
       {snapshot && <Inspector alarm={forcedAlarm ?? snapshot.cloudwatch.alarm} reason={snapshot.cloudwatch.alarmReason} />}
       {snapshot?.patrons.map((p) => <Patron key={p.id} patron={p} onClick={onPatronClick} quiet={snapshot.closing !== null} front={p.seat === stand && snapshot.closing === null} />)}
       {/* Tickets lie on the bar in front of the patron who ordered; the one in hand rides at the bartender's stand. */}
-      {snapshot?.rail.map((k) => <Ticket key={k.orderId} ticket={k} patronName={snapshot.patrons.find((p) => p.id === k.patronId)?.name ?? "?"} />)}
-      {snapshot?.ticket && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} inHand stand={stand} />}
+      {snapshot && snapshot.closing === null && snapshot.rail.map((k) => <Ticket key={k.orderId} ticket={k} patronName={snapshot.patrons.find((p) => p.id === k.patronId)?.name ?? "?"} />)}
+      {snapshot?.ticket && snapshot.closing === null && <Ticket ticket={snapshot.ticket} patronName={snapshot.patrons.find((p) => p.id === snapshot.ticket?.patronId)?.name ?? "?"} inHand stand={stand} />}
     </Canvas>
   );
 }

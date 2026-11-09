@@ -7,6 +7,7 @@ import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
   GetQueueAttributesCommand,
+  PurgeQueueCommand,
   ReceiveMessageCommand,
   SendMessageCommand,
 } from "@aws-sdk/client-sqs";
@@ -123,9 +124,9 @@ export class PubAws {
   }
 
   /**
-   * Give a ticket back early. NOT available on 1.0.54: ChangeMessageVisibility is
-   * NotImplemented (found while writing the DLQ test), so a refused drink waits out
-   * the full visibility timeout instead. Kept so the game can try it and fall back.
+   * Give a ticket back early with ChangeMessageVisibility 0. NotImplemented on 1.0.54
+   * (a refused drink waited out the full timeout); works on 1.0.265. Returns whether
+   * the build did it, so the game can report the observation.
    */
   async returnOrder(receiptHandle: string): Promise<boolean> {
     try {
@@ -235,9 +236,29 @@ export class PubAws {
   }
 
   /**
-   * PRD 6.9 closing time and a fresh start: PurgeQueue is NotImplemented on 1.0.54,
-   * so clearing the bar is receive-and-delete until the queue answers empty.
-   * Visible messages only; an in-flight one reappears after its timeout.
+   * PRD 6.9 closing time and a fresh start: empty the orders queue. PurgeQueue first
+   * (works on 1.0.265, NotImplemented on 1.0.54); otherwise receive-and-delete until
+   * the queue answers empty. Reports how many went and which way.
+   */
+  async clearOrders(): Promise<{ count: number; by: "purge" | "receive-and-delete"; purgeSupported: boolean }> {
+    const before = await this.queueDepth();
+    try {
+      await this.aws.sqs.send(new PurgeQueueCommand({ QueueUrl: this.ordersQueueUrl }));
+      return { count: before.visible + before.inFlight, by: "purge", purgeSupported: true };
+    } catch (e) {
+      if (!(e instanceof Error)) throw e;
+      // AWS allows one PurgeQueue per queue per 60 seconds, and 1.0.265 enforces the same
+      // (PurgeQueueInProgress): a startup purge followed by a short night hits it. The
+      // build supports purge; this call just drains by hand.
+      if (e.name === "PurgeQueueInProgress") return { count: await this.drainOrders(), by: "receive-and-delete", purgeSupported: true };
+      if (e.name !== "NotImplemented") throw e;
+    }
+    return { count: await this.drainOrders(), by: "receive-and-delete", purgeSupported: false };
+  }
+
+  /**
+   * Receive-and-delete until the queue answers empty. Visible messages only; an
+   * in-flight one reappears after its timeout.
    */
   async drainOrders(): Promise<number> {
     let n = 0;

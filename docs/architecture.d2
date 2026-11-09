@@ -10,7 +10,7 @@ title: |md
 player: You, the bartender {shape: person}
 
 browser: Browser at 127.0.0.1:5173 {
-  web: React + three.js scene and HUD\nSpace take order · Enter serve · click settle\n1 to 4 accept a drink · H happy hour
+  web: React + three.js scene and HUD\nLeft Right walk the bar · Space picks up the ticket\nEnter serves or settles · 1 to 4 drink · H happy hour
   web.style.fill: "#fff4dd"
 }
 
@@ -20,20 +20,20 @@ server: Back office, Node 22 at 127.0.0.1:8787 {
   game -> sdk
 }
 
-emu: AWS Emulator 1.0.54, one process at 127.0.0.1:9297, state in memory {
+emu: AWS Emulator 1.0.265, one process at 127.0.0.1:9297, state in memory {
   style.fill: "#f3f7ff"
   grid-columns: 4
   grid-gap: 40
 
   # Filled column by column: each column pairs a resource with the one it works with.
-  orders: SQS FIFO orders queue\ngroup = patron, visibility 8 s\nevery order: SendMessage\nSpace: ReceiveMessage\nEnter: DeleteMessage {shape: queue}
-  walkouts: SQS FIFO walkouts queue, the DLQ\nreceive 4: SendMessage by hand\n(redrive policy stored, not applied)\npolled every 2 s {shape: queue}
-  tabs: DynamoDB tabs table\narrival: PutItem\nEnter: conditional UpdateItem, charge once\nclick: settle {shape: cylinder}
+  orders: SQS FIFO orders queue\ngroup = patron, visibility 8 s\nevery order: SendMessage\nrail: ReceiveMessage\nEnter: DeleteMessage {shape: queue}
+  walkouts: SQS FIFO walkouts queue, the DLQ\nredrive applied at receive 4\npolled every 2 s (D37) {shape: queue}
+  tabs: DynamoDB tabs table\narrival: PutItem\nEnter: conditional UpdateItem, charge once\nEnter on a bill: settle {shape: cylinder}
   receipts: S3 receipts bucket, versioned\nEnter: PutObject receipt\nwall: ListObjectsV2, GetObject {shape: cylinder}
-  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron {shape: hexagon}
-  ann: SQS announcements queue, standard\nthe rule's target · the back office reads it\nand sends a free round per patron {shape: queue}
+  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron\n(delivers nothing on 1.0.265) {shape: hexagon}
+  ann: SQS announcements queue, standard\nthe rule's target, empty on 1.0.265:\nthe back office sends the round itself {shape: queue}
   cw: CloudWatch metrics + alarm\nevery 5 s: PutMetricData\nDescribeAlarms drives the inspector {shape: page}
-  legend: Not implemented on 1.0.54,\nworked around in the game:\nredrive, PurgeQueue,\nChangeMessageVisibility, S3 CORS {shape: text; style.font-size: 14}
+  legend: Differs on 1.0.265, handled in the game:\nEventBridge rule delivers nothing;\npresigned S3 GET 403 with an Origin header {shape: text; style.font-size: 14}
 }
 
 player -> browser: keys and clicks

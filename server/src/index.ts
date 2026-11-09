@@ -60,9 +60,9 @@ async function main(): Promise<void> {
   const seed = seedFromArgs();
   const pub = new PubAws(aws, resources.ordersQueueUrl, resources.announcementsQueueUrl, resources.walkoutsQueueUrl);
   // A previous night may have left orders on the queue (state survives while the
-  // emulator runs). PurgeQueue is NotImplemented on this build, so drain by hand.
-  const drained = await pub.drainOrders();
-  if (drained > 0) log(`drained ${drained} stale orders from the last night (PurgeQueue is not implemented, so receive-and-delete)`);
+  // emulator runs). PurgeQueue where the build has it, receive-and-delete otherwise.
+  const cleared = await pub.clearOrders();
+  if (cleared.count > 0) log(`cleared ${cleared.count} stale orders from the last night (${cleared.by === "purge" ? "PurgeQueue" : "PurgeQueue is not implemented, so receive-and-delete"})`);
   const staleWalkouts = await pub.drainWalkouts();
   if (staleWalkouts > 0) log(`cleared ${staleWalkouts} walkouts from the last night`);
   const http = createServer();
@@ -78,7 +78,7 @@ async function main(): Promise<void> {
   let nightNo = 0;
   const startNewNight = async (): Promise<void> => {
     nightNo += 1;
-    const drained = await pub.drainOrders().catch(() => 0);
+    const drained = (await pub.clearOrders().catch(() => ({ count: 0 }))).count;
     game = new Game(pub, { seed: seed + nightNo, emit: broadcast, emulatorBuild: build });
     nextNightAt = null;
     log(`booth: night ${nightNo + 1} starts (seed ${seed + nightNo}, drained ${drained} stale orders)`);

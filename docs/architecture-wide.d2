@@ -28,7 +28,7 @@ server: Back office · Node 22 on 127.0.0.1:8787\ngame loop at 10 ticks a second
   height: 110
 }
 
-emu: AWS Emulator 1.0.54 · one process on 127.0.0.1:9297 · state in memory {
+emu: AWS Emulator 1.0.265 · one process on 127.0.0.1:9297 · state in memory {
   style.fill: "#f7f8fa"
   style.stroke: "#232f3e"
   style.stroke-dash: 4
@@ -43,7 +43,7 @@ emu: AWS Emulator 1.0.54 · one process on 127.0.0.1:9297 · state in memory {
     width: 96
     height: 96
   }
-  walkouts: SQS FIFO walkouts queue (DLQ)\nreceive 4: SendMessage by hand (redrive stored, not applied)\npolled every 2 s {
+  walkouts: SQS FIFO walkouts queue (DLQ)\nredrive applied at receive 4\npolled every 2 s (D37) {
     shape: image
     icon: https://icons.terrastruct.com/aws%2FApplication%20Integration%2FAmazon-Simple-Queue-Service-SQS.svg
     width: 96
@@ -61,13 +61,13 @@ emu: AWS Emulator 1.0.54 · one process on 127.0.0.1:9297 · state in memory {
     width: 96
     height: 96
   }
-  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron\ntarget: the announcements queue {
+  bus: EventBridge bus + happy-hour rule\nH: PutEvents per seated patron\nthe rule delivers nothing on 1.0.265 {
     shape: image
     icon: https://icons.terrastruct.com/aws%2FApplication%20Integration%2FAmazon-EventBridge.svg
     width: 96
     height: 96
   }
-  ann: SQS announcements queue (standard)\nread by the back office,\nthen a free round per patron {
+  ann: SQS announcements queue (standard)\nthe rule's target, empty on 1.0.265:\nthe back office sends the round itself {
     shape: image
     icon: https://icons.terrastruct.com/aws%2FApplication%20Integration%2FAmazon-Simple-Queue-Service-SQS.svg
     width: 96
@@ -79,7 +79,7 @@ emu: AWS Emulator 1.0.54 · one process on 127.0.0.1:9297 · state in memory {
     width: 96
     height: 96
   }
-  legend: Not implemented on 1.0.54, worked around in the game:\nredrive · PurgeQueue · ChangeMessageVisibility · S3 CORS {
+  legend: Differs on 1.0.265, handled in the game:\nEventBridge rule delivers nothing · presigned S3 GET is 403 with an Origin header {
     shape: text
     style.font-size: 13
     style.font-color: "#545b64"

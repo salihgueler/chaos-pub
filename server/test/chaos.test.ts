@@ -218,9 +218,12 @@ describe("drunk effects, each forced once through the test seam and judged by th
     return patronId;
   }
 
-  /** After a timeout the same message comes back: the intake puts it on the bar, we pick it up again. */
+  /**
+   * The same message comes back (at once when the game could return it, after the
+   * timeout otherwise): the intake puts it on the bar, we pick it up again.
+   */
   async function pickUpAgain(r: Rig, patronId: string): Promise<void> {
-    await new Promise((res) => setTimeout(res, VIS_MS));
+    await new Promise((res) => setTimeout(res, r.game.observations().visibilityReturn === true ? 400 : VIS_MS));
     expect(await pickUpFor(r, patronId)).toBe(true);
   }
 
@@ -234,8 +237,14 @@ describe("drunk effects, each forced once through the test seam and judged by th
     expect(r.has("served")).toBe(false);
     expect((await pub.readTab(patronId))?.drinks).toBe(0);
     expect(r.game.snapshot().ticket).toBeNull();
-    // ChangeMessageVisibility is NotImplemented, so the order is in flight until the timeout.
-    expect((await pub.queueDepth()).inFlight).toBeGreaterThanOrEqual(1);
+    // The game asked SQS for the order back. 1.0.265 honours ChangeMessageVisibility 0
+    // (the message is visible again at once); 1.0.54 answers NotImplemented and the
+    // order stays in flight until the timeout. Either way it is still on the queue.
+    const depth = await pub.queueDepth();
+    const atOnce = r.game.observations().visibilityReturn === true;
+    process.stdout.write(`[chaos] refused drink back ${atOnce ? "at once (ChangeMessageVisibility works)" : "after the timeout (ChangeMessageVisibility NotImplemented)"}\n`);
+    expect(depth.visible + depth.inFlight).toBeGreaterThanOrEqual(1);
+    if (!atOnce) expect(depth.inFlight).toBeGreaterThanOrEqual(1);
     await pickUpAgain(r, patronId);
     const back = r.game.snapshot().ticket;
     expect(back?.patronId).toBe(patronId);

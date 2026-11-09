@@ -4,7 +4,7 @@
  * the closing-screen report (milestone 4) can cite the same numbers.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ReceiveMessageCommand, DeleteMessageCommand, GetQueueAttributesCommand } from "@aws-sdk/client-sqs";
+import { ReceiveMessageCommand, DeleteMessageCommand, GetQueueAttributesCommand, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { DeleteRuleCommand, PutEventsCommand, PutRuleCommand, PutTargetsCommand, RemoveTargetsCommand } from "@aws-sdk/client-eventbridge";
 import { GetObjectCommand, ListObjectVersionsCommand } from "@aws-sdk/client-s3";
 import { startEmulator, type RunningEmulator } from "./emulator-harness.js";
@@ -120,29 +120,39 @@ describe("behaviour 4: content-based deduplication drops an identical order sent
 });
 
 describe("behaviour 5: the fourth receive goes to the DLQ at maxReceiveCount=3", () => {
-  it("records the result on this build: the redrive policy is stored but never applied", async () => {
+  it("records the build's behaviour: redrive applied at receive 4 (1.0.265) or stored and never applied (1.0.54)", async () => {
     await drainVisible();
-    // ChangeMessageVisibility is NotImplemented on 1.0.54 (new finding), so this test
-    // waits out the real visibility timeout between receives.
-    expect(await pub.returnOrder("any-handle").catch(() => false)).toBe(false);
     await pub.sendOrder({ patronId: "dlq-des", drink: "wine", orderNo: 1, night: 1 });
-    const seen: number[] = [];
-    for (let attempt = 0; attempt < MAX_RECEIVE_COUNT + 1; attempt++) {
+    // Does ChangeMessageVisibility 0 bring a message back at once? NotImplemented on
+    // 1.0.54 (the test waits out the real timeout between receives), works on 1.0.265.
+    const first = await pub.takeOrder(2);
+    expect(first?.receiveCount).toBe(1);
+    const visibilityReturn = first ? await pub.returnOrder(first.receiptHandle) : false;
+    process.stdout.write(`[fidelity 5] ChangeMessageVisibility 0: ${visibilityReturn ? "works (message back at once)" : "NotImplemented"}\n`);
+    const waitMs = visibilityReturn ? 300 : (VISIBILITY_TIMEOUT_SECONDS + 0.5) * 1000;
+    await new Promise((r) => setTimeout(r, waitMs));
+    const seen: number[] = [1];
+    for (let attempt = 1; attempt < MAX_RECEIVE_COUNT + 1; attempt++) {
       const o = await pub.takeOrder(2);
       if (!o) break;
       seen.push(o.receiveCount);
-      await new Promise((r) => setTimeout(r, (VISIBILITY_TIMEOUT_SECONDS + 0.5) * 1000));
+      if (!(await pub.returnOrder(o.receiptHandle))) await new Promise((r) => setTimeout(r, (VISIBILITY_TIMEOUT_SECONDS + 0.5) * 1000));
+      else await new Promise((r) => setTimeout(r, 300));
     }
     const dlq = await aws.sqs.send(new ReceiveMessageCommand({ QueueUrl: resources.walkoutsQueueUrl, MaxNumberOfMessages: 1, WaitTimeSeconds: 1 }));
     const inDlq = (dlq.Messages ?? []).some((m) => m.Body?.includes("dlq-des"));
     const redriveApplied = seen.length === MAX_RECEIVE_COUNT && inDlq;
     process.stdout.write(`[fidelity 5] receive counts ${JSON.stringify(seen)}, in DLQ: ${inDlq}; redrive ${redriveApplied ? "APPLIED (matches AWS)" : "NOT applied on this build"}\n`);
-    // On 1.0.54 the receive count keeps climbing and nothing moves to the DLQ. The
-    // game therefore walks a patron out itself at receive 4 (game.ts). When the
-    // emulator starts applying redrive, this assertion flips and D-walkout can revert.
-    expect(seen).toEqual([1, 2, 3, 4]);
-    expect(inDlq).toBe(false);
-    // The receive count itself is faithful: it increments per receive.
+    // Either way the receive count is faithful (it increments per receive), and the two
+    // outcomes are the only consistent ones: applied means exactly three receives and
+    // the message in the DLQ; not applied means a fourth receive and an empty DLQ. The
+    // game handles both (D28 by hand at receive 4, D37 by polling the DLQ).
+    if (redriveApplied) {
+      expect(seen).toEqual([1, 2, 3]);
+    } else {
+      expect(seen).toEqual([1, 2, 3, 4]);
+      expect(inDlq).toBe(false);
+    }
     for (const m of dlq.Messages ?? []) if (m.ReceiptHandle) await aws.sqs.send(new DeleteMessageCommand({ QueueUrl: resources.walkoutsQueueUrl, ReceiptHandle: m.ReceiptHandle }));
     await drainVisible();
   }, 60_000);
@@ -174,13 +184,24 @@ describe("behaviour 6: conditional UpdateItem fails and changes nothing", () => 
 });
 
 describe("behaviour 7: EventBridge delivers PutEvents to an SQS target", () => {
-  it("the rule delivers to the standard announcements queue and the back office fans out to the FIFO queue per patron", async () => {
+  it("records whether the rule delivers to the standard announcements queue; the fan-out puts one FIFO order per patron when it does", async () => {
     await drainVisible();
     const failed = await pub.announceHappyHour(["hh-ade", "hh-bea"], "beer");
     expect(failed).toBe(0);
     await new Promise((r) => setTimeout(r, 500));
-    // The envelopes landed on the standard queue; fan-out puts one FIFO order per patron.
+    // 1.0.54: the envelopes land on the standard queue and the fan-out puts one FIFO
+    // order per patron. 1.0.265: PutEvents is accepted but nothing reaches the target
+    // queue; the game then sends the free round itself (D39).
     const fanned = await pub.fanOutAnnouncements(() => "beer");
+    process.stdout.write(`[fidelity 7] rule to standard SQS target delivered: ${fanned > 0 ? "yes" : "no"} (${fanned} of 2 envelopes)\n`);
+    if (fanned === 0) {
+      // Prove the queue itself is fine, so the gap is the rule delivery.
+      await aws.sqs.send(new SendMessageCommand({ QueueUrl: resources.announcementsQueueUrl, MessageBody: "probe" }));
+      const direct = await aws.sqs.send(new ReceiveMessageCommand({ QueueUrl: resources.announcementsQueueUrl, MaxNumberOfMessages: 1, WaitTimeSeconds: 1 }));
+      expect(direct.Messages?.length).toBe(1);
+      for (const m of direct.Messages ?? []) if (m.ReceiptHandle) await aws.sqs.send(new DeleteMessageCommand({ QueueUrl: resources.announcementsQueueUrl, ReceiptHandle: m.ReceiptHandle }));
+      return;
+    }
     expect(fanned).toBe(2);
     const groups: string[] = [];
     for (let i = 0; i < 2; i++) {

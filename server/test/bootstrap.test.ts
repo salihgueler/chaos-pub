@@ -70,7 +70,7 @@ describe("bootstrap", () => {
     expect(v.Status).toBe("Enabled");
   });
 
-  it("happy hour rule targets the announcements queue (the only target EventBridge delivers to on 1.0.54)", async () => {
+  it("happy hour rule targets the standard announcements queue (FIFO targets never delivered; on 1.0.265 nothing does, see D39)", async () => {
     const t = await aws.events.send(new ListTargetsByRuleCommand({ Rule: NAMES.happyHourRule, EventBusName: NAMES.bus }));
     const ids = (t.Targets ?? []).map((x) => x.Id).sort();
     expect(ids).toEqual(["announcements"]);
