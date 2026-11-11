@@ -10,7 +10,7 @@ import { GetObjectCommand, ListObjectVersionsCommand } from "@aws-sdk/client-s3"
 import { startEmulator, type RunningEmulator } from "./emulator-harness.js";
 import { createClients, resolveEmulator, type AwsClients } from "../src/emulator.js";
 import { bootstrap, MAX_RECEIVE_COUNT, NAMES, VISIBILITY_TIMEOUT_SECONDS, type Resources } from "../src/bootstrap.js";
-import { PubAws } from "../src/pubAws.js";
+import { PubAws, isExpiredReceiptHandle } from "../src/pubAws.js";
 
 let emulator: RunningEmulator;
 let aws: AwsClients;
@@ -97,6 +97,43 @@ describe("behaviours 2 and 3: groups interleave; an undeleted message reappears 
     if (next) await pub.completeOrder(next.receiptHandle);
     process.stdout.write("[fidelity 3] redelivery after timeout with count 2: yes; FIFO order kept across the redelivery: yes\n");
   }, 30_000);
+});
+
+describe("late delete: DeleteMessage with a handle from an earlier receive", () => {
+  it("records whether the build rejects the old receipt handle once the order was received again; completeOrder reports it instead of throwing", async () => {
+    await drainVisible();
+    await pub.sendOrder({ patronId: "late-gordon", drink: "beer", orderNo: 1, night: 10 });
+    const r = await aws.sqs.send(
+      new ReceiveMessageCommand({ QueueUrl: resources.ordersQueueUrl, MaxNumberOfMessages: 1, WaitTimeSeconds: 1, VisibilityTimeout: 1 }),
+    );
+    const oldHandle = r.Messages?.[0]?.ReceiptHandle;
+    expect(oldHandle).toBeDefined();
+    if (!oldHandle) return;
+    await new Promise((resolve) => setTimeout(resolve, 1_500)); // past the 1 s visibility timeout
+    // The ticket went cold and came back: the game receives it again before the old one is cleared.
+    const again = await pub.takeOrder(1);
+    expect(again?.patronId).toBe("late-gordon");
+    expect(again?.receiveCount).toBe(2);
+    if (!again) return;
+
+    let rejection: unknown = null;
+    try {
+      await aws.sqs.send(new DeleteMessageCommand({ QueueUrl: resources.ordersQueueUrl, ReceiptHandle: oldHandle }));
+    } catch (e) {
+      rejection = e;
+    }
+    const seen = rejection instanceof Error ? `rejected (${rejection.name}: ${rejection.message})` : "accepted";
+    process.stdout.write(`[late delete] DeleteMessage with the first receive's handle after a redelivery: ${seen}\n`);
+
+    if (rejection !== null) {
+      expect(isExpiredReceiptHandle(rejection)).toBe(true);
+      await expect(pub.completeOrder(oldHandle)).resolves.toBe(false);
+    }
+    // Either way the current handle clears the order; on a build that accepted the old
+    // handle the message is already gone, which a delete of the current handle tolerates.
+    await pub.completeOrder(again.receiptHandle);
+    expect(await pub.takeOrder(0)).toBeNull();
+  }, 15_000);
 });
 
 describe("behaviour 4: content-based deduplication drops an identical order sent twice", () => {

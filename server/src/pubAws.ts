@@ -62,6 +62,17 @@ export interface Tab {
   readonly charged: readonly string[];
 }
 
+/**
+ * A DeleteMessage or ChangeMessageVisibility that arrived after the message's visibility
+ * timeout. SQS names this `ReceiptHandleIsInvalid` ("The receipt handle has expired");
+ * 1.0.322 words it as an invalid `ReceiptHandle` parameter with reason "The receipt
+ * handle has expired". Match either so the game does not depend on the error code.
+ */
+export function isExpiredReceiptHandle(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  return e.name === "ReceiptHandleIsInvalid" || /receipt handle has expired/i.test(e.message);
+}
+
 export class PubAws {
   constructor(
     private readonly aws: AwsClients,
@@ -118,9 +129,21 @@ export class PubAws {
     return out;
   }
 
-  /** PRD 6.4 Serve, last step. */
-  async completeOrder(receiptHandle: string): Promise<void> {
-    await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.ordersQueueUrl, ReceiptHandle: receiptHandle }));
+  /**
+   * PRD 6.4 Serve, last step. Returns false when the receipt handle had already expired:
+   * the order's visibility timeout ran out before the delete, so SQS has put it back on
+   * the queue and it will be redelivered (the tab's idempotency condition stops a second
+   * charge). 1.0.322 rejects a late DeleteMessage this way; the game must not treat it
+   * as a failed tick.
+   */
+  async completeOrder(receiptHandle: string): Promise<boolean> {
+    try {
+      await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.ordersQueueUrl, ReceiptHandle: receiptHandle }));
+      return true;
+    } catch (e) {
+      if (isExpiredReceiptHandle(e)) return false;
+      throw e;
+    }
   }
 
   /**

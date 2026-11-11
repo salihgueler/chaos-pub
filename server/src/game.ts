@@ -802,8 +802,8 @@ export class Game {
       if (this.chaosForgetToDelete()) {
         this.event("forgot", "Served, and... what was I doing? (the order was never deleted; it will come back and the tab has to hold)", ticket.patronId);
         this.react("shrug", ticket.patronId);
-      } else {
-        await this.aws.completeOrder(ticket.receiptHandle);
+      } else if (!(await this.aws.completeOrder(ticket.receiptHandle))) {
+        this.event("ticketExpired", `${patron?.plan.name ?? ticket.patronId}'s ticket went cold before it was cleared; the order comes back and the tab refuses a second charge`, ticket.patronId);
       }
       if (this.ticket?.receiptHandle === ticket.receiptHandle) this.ticket = null;
     } finally {

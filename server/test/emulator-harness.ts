@@ -1,6 +1,6 @@
 /**
  * Starts a private AWS Emulator on a free port for one test file and stops it after.
- * Reads the port from the `data_addr` startup log field, waits for /__admin/health
+ * Reads the port from the `endpoint_url` (or older `data_addr`) startup log field, waits for /__admin/health
  * with the per-boot CA, and sends SIGINT to the recorded PID (never pkill).
  */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -21,10 +21,11 @@ export async function startEmulator(timeoutMs = 20_000): Promise<RunningEmulator
   });
   const port = await new Promise<number>((resolve, reject) => {
     let buf = "";
-    const timer = setTimeout(() => reject(new Error("aws-emulator did not print data_addr in time")), timeoutMs);
+    const timer = setTimeout(() => reject(new Error("aws-emulator did not print endpoint_url or data_addr in time")), timeoutMs);
     const onData = (chunk: Buffer): void => {
       buf += chunk.toString();
-      const m = /"data_addr":"127\.0\.0\.1:(\d+)"/.exec(buf);
+      // 1.0.322+ prints "endpoint_url":"https://127.0.0.1:N"; 1.0.265 and older print "data_addr":"127.0.0.1:N".
+      const m = /"(?:endpoint_url":"https:\/\/|data_addr":")127\.0\.0\.1:(\d+)"/.exec(buf);
       if (m) {
         clearTimeout(timer);
         resolve(Number(m[1]));
