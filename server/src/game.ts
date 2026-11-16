@@ -32,7 +32,7 @@ import {
 import { Rng } from "./sim/rng.js";
 import { NIGHT, chooseDrink, planNight, realToPubMinutes, type PatronPlan } from "./sim/night.js";
 import { MAX_RECEIVE_COUNT, VISIBILITY_TIMEOUT_SECONDS } from "./bootstrap.js";
-import type { PubAws, ReceivedOrder } from "./pubAws.js";
+import { chargeKey, type PubAws, type ReceivedOrder } from "./pubAws.js";
 
 interface SeatedPatron {
   readonly plan: PatronPlan;
@@ -783,7 +783,7 @@ export class Game {
       // Happy hour halves beer and wine; a free round (orderNo 0) costs nothing.
       const base = PRICES[drink];
       const price = ticket.orderNo === 0 ? 0 : this.happyHour.active && (drink === "beer" || drink === "wine") ? Math.round(base * 50) / 100 : base;
-      const charged = await this.aws.chargeTab(ticket.patronId, drink, ticket.messageId, price);
+      const charged = await this.aws.chargeTab(ticket.patronId, drink, chargeKey(ticket), price);
       if (!charged) {
         this.event("tabProtected", `Tab protected: ${name} was not charged twice (ConditionalCheckFailedException)`, ticket.patronId);
       } else {
