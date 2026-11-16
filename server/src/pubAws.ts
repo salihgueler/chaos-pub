@@ -63,10 +63,12 @@ export interface PubClients {
 
 /**
  * Which id the tab is charged against, so a drink is charged once per order.
- * Each order comes with a receipt handle from SQS, and we use it as the order's id.
+ * The MessageId stays the same each time SQS delivers the order. The receipt handle
+ * does not: SQS gives every delivery a new one, so a redelivered order would look
+ * like a new order and be charged again.
  */
 export function chargeKey(order: ReceivedOrder): string {
-  return order.receiptHandle;
+  return order.messageId;
 }
 
 export interface OrderBody {
