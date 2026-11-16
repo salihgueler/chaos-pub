@@ -40,7 +40,10 @@ async function fakePub(): Promise<TestPub> {
 }
 
 async function awsPub(): Promise<TestPub> {
-  const sqs = new SQSClient({});
+  // SQS returns queue URLs with the AWS host name. By default the SDK sends each call to
+  // that host instead of the endpoint you configured, so a local endpoint would be skipped.
+  // On AWS both are the same host, so this changes nothing there.
+  const sqs = new SQSClient({ useQueueUrlAsEndpoint: false });
   const dynamo = new DynamoDBClient({});
   const run = randomUUID().slice(0, 8);
   const queueName = `chaos-pub-test-${run}.fifo`;

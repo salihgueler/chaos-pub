@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:cloud": "TEST_TARGET=aws vitest run"
+    "test:cloud": "TEST_TARGET=aws vitest run",
+    "test:emulator": "bash scripts/test-emulator.sh"
   },
   "dependencies": {
     "@aws-sdk/client-cloudwatch": "3.1159.0",
