@@ -10,20 +10,64 @@ import {
   PurgeQueueCommand,
   ReceiveMessageCommand,
   SendMessageCommand,
+  type ChangeMessageVisibilityCommandOutput,
+  type DeleteMessageCommandOutput,
+  type GetQueueAttributesCommandOutput,
+  type PurgeQueueCommandOutput,
+  type ReceiveMessageCommandOutput,
+  type SendMessageCommandOutput,
 } from "@aws-sdk/client-sqs";
 import {
   ConditionalCheckFailedException,
   GetItemCommand,
   PutItemCommand,
   UpdateItemCommand,
+  type GetItemCommandOutput,
+  type PutItemCommandOutput,
+  type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
-import { GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, ListObjectsV2Command, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { PutEventsCommand } from "@aws-sdk/client-eventbridge";
-import { DescribeAlarmsCommand, GetMetricStatisticsCommand, PutMetricDataCommand } from "@aws-sdk/client-cloudwatch";
+import { PutEventsCommand, type EventBridgeClient } from "@aws-sdk/client-eventbridge";
+import { DescribeAlarmsCommand, GetMetricStatisticsCommand, PutMetricDataCommand, type CloudWatchClient } from "@aws-sdk/client-cloudwatch";
 import { PRICES, type AlarmState, type Drink, type ReceiptFrame } from "@chaos-pub/shared";
-import type { AwsClients } from "./emulator.js";
 import { NAMES } from "./bootstrap.js";
+
+/**
+ * The SQS calls the pub makes. A real SQSClient fits this, and so does a
+ * hand-written fake in the tests.
+ */
+export interface SqsPort {
+  send(command: SendMessageCommand): Promise<SendMessageCommandOutput>;
+  send(command: ReceiveMessageCommand): Promise<ReceiveMessageCommandOutput>;
+  send(command: DeleteMessageCommand): Promise<DeleteMessageCommandOutput>;
+  send(command: ChangeMessageVisibilityCommand): Promise<ChangeMessageVisibilityCommandOutput>;
+  send(command: GetQueueAttributesCommand): Promise<GetQueueAttributesCommandOutput>;
+  send(command: PurgeQueueCommand): Promise<PurgeQueueCommandOutput>;
+}
+
+/** The DynamoDB calls the pub makes. A real DynamoDBClient fits this too. */
+export interface DynamoPort {
+  send(command: PutItemCommand): Promise<PutItemCommandOutput>;
+  send(command: GetItemCommand): Promise<GetItemCommandOutput>;
+  send(command: UpdateItemCommand): Promise<UpdateItemCommandOutput>;
+}
+
+export interface PubClients {
+  readonly sqs: SqsPort;
+  readonly dynamo: DynamoPort;
+  readonly s3: S3Client;
+  readonly events: EventBridgeClient;
+  readonly cloudwatch: CloudWatchClient;
+}
+
+/**
+ * Which id the tab is charged against, so a drink is charged once per order.
+ * Each order comes with a receipt handle from SQS, and we use it as the order's id.
+ */
+export function chargeKey(order: ReceivedOrder): string {
+  return order.receiptHandle;
+}
 
 export interface OrderBody {
   readonly patronId: string;
@@ -75,10 +119,11 @@ export function isExpiredReceiptHandle(e: unknown): boolean {
 
 export class PubAws {
   constructor(
-    private readonly aws: AwsClients,
+    private readonly aws: PubClients,
     private readonly ordersQueueUrl: string,
     private readonly announcementsQueueUrl: string,
     private readonly walkoutsQueueUrl: string,
+    private readonly tabsTable: string = NAMES.tabsTable,
   ) {}
 
   // SQS ---------------------------------------------------------------------
@@ -317,7 +362,7 @@ export class PubAws {
   async openTab(patronId: string, name: string, seat: number): Promise<void> {
     await this.aws.dynamo.send(
       new PutItemCommand({
-        TableName: NAMES.tabsTable,
+        TableName: this.tabsTable,
         Item: {
           patronId: { S: patronId },
           name: { S: name },
@@ -332,7 +377,7 @@ export class PubAws {
   }
 
   async readTab(patronId: string): Promise<Tab | null> {
-    const r = await this.aws.dynamo.send(new GetItemCommand({ TableName: NAMES.tabsTable, Key: { patronId: { S: patronId } }, ConsistentRead: true }));
+    const r = await this.aws.dynamo.send(new GetItemCommand({ TableName: this.tabsTable, Key: { patronId: { S: patronId } }, ConsistentRead: true }));
     const i = r.Item;
     if (!i) return null;
     return {
@@ -348,19 +393,15 @@ export class PubAws {
 
   /**
    * PRD 6.4 Serve: charge the tab once per ORDER. Behaviour 6: a second attempt for
-   * the same order fails on the condition and changes nothing.
-   *
-   * The key is the SQS MessageId, which is stable across redeliveries. A receipt
-   * handle is not: every receive mints a new one, so keying on it would let a
-   * forgotten order be charged twice when it came back (found by the forget test).
-   * Charged ids live in a string set so an old order returning late is caught too.
-   * Returns false when the condition failed (the "tab protected" moment).
+   * the same order fails on the condition and changes nothing. `orderId` comes from
+   * `chargeKey`. Charged ids live in a string set so an old order returning late is
+   * caught too. Returns false when the condition failed (the "tab protected" moment).
    */
   async chargeTab(patronId: string, drink: Drink, orderId: string, price = PRICES[drink]): Promise<boolean> {
     try {
       await this.aws.dynamo.send(
         new UpdateItemCommand({
-          TableName: NAMES.tabsTable,
+          TableName: this.tabsTable,
           Key: { patronId: { S: patronId } },
           UpdateExpression: "ADD owed :price, drinks :one, charged :ids",
           ConditionExpression: "(attribute_not_exists(charged) OR NOT contains(charged, :id)) AND #st = :open",
@@ -389,7 +430,7 @@ export class PubAws {
     try {
       const r = await this.aws.dynamo.send(
         new UpdateItemCommand({
-          TableName: NAMES.tabsTable,
+          TableName: this.tabsTable,
           Key: { patronId: { S: patronId } },
           UpdateExpression: "SET #st = :settled",
           ConditionExpression: "#st = :open",
@@ -408,7 +449,7 @@ export class PubAws {
   async markWalkout(patronId: string): Promise<void> {
     await this.aws.dynamo.send(
       new UpdateItemCommand({
-        TableName: NAMES.tabsTable,
+        TableName: this.tabsTable,
         Key: { patronId: { S: patronId } },
         UpdateExpression: "SET #st = :w",
         ConditionExpression: "#st = :open",
