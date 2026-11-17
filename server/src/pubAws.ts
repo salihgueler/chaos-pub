@@ -26,11 +26,31 @@ import {
   type PutItemCommandOutput,
   type UpdateItemCommandOutput,
 } from "@aws-sdk/client-dynamodb";
-import { GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, ListObjectsV2Command, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import {
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectVersionsCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { PutEventsCommand, type EventBridgeClient } from "@aws-sdk/client-eventbridge";
-import { DescribeAlarmsCommand, GetMetricStatisticsCommand, PutMetricDataCommand, type CloudWatchClient } from "@aws-sdk/client-cloudwatch";
-import { PRICES, type AlarmState, type Drink, type ReceiptFrame } from "@chaos-pub/shared";
+import {
+  PutEventsCommand,
+  type EventBridgeClient,
+} from "@aws-sdk/client-eventbridge";
+import {
+  DescribeAlarmsCommand,
+  GetMetricStatisticsCommand,
+  PutMetricDataCommand,
+  type CloudWatchClient,
+} from "@aws-sdk/client-cloudwatch";
+import {
+  PRICES,
+  type AlarmState,
+  type Drink,
+  type ReceiptFrame,
+} from "@chaos-pub/shared";
 import { NAMES } from "./bootstrap.js";
 
 /**
@@ -41,8 +61,12 @@ export interface SqsPort {
   send(command: SendMessageCommand): Promise<SendMessageCommandOutput>;
   send(command: ReceiveMessageCommand): Promise<ReceiveMessageCommandOutput>;
   send(command: DeleteMessageCommand): Promise<DeleteMessageCommandOutput>;
-  send(command: ChangeMessageVisibilityCommand): Promise<ChangeMessageVisibilityCommandOutput>;
-  send(command: GetQueueAttributesCommand): Promise<GetQueueAttributesCommandOutput>;
+  send(
+    command: ChangeMessageVisibilityCommand,
+  ): Promise<ChangeMessageVisibilityCommandOutput>;
+  send(
+    command: GetQueueAttributesCommand,
+  ): Promise<GetQueueAttributesCommandOutput>;
   send(command: PurgeQueueCommand): Promise<PurgeQueueCommandOutput>;
 }
 
@@ -66,7 +90,7 @@ export interface PubClients {
  * Each order comes with a receipt handle from SQS, and we use it as the order's id.
  */
 export function chargeKey(order: ReceivedOrder): string {
-  return order.receiptHandle;
+  return order.messageId;
 }
 
 export interface OrderBody {
@@ -114,7 +138,10 @@ export interface Tab {
  */
 export function isExpiredReceiptHandle(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
-  return e.name === "ReceiptHandleIsInvalid" || /receipt handle has expired/i.test(e.message);
+  return (
+    e.name === "ReceiptHandleIsInvalid" ||
+    /receipt handle has expired/i.test(e.message)
+  );
 }
 
 export class PubAws {
@@ -151,7 +178,10 @@ export class PubAws {
    * flight, so with five patrons this is at most five tickets, each with its own
    * visibility timeout running from now.
    */
-  async takeOrders(max = 10, waitSeconds = 0): Promise<readonly ReceivedOrder[]> {
+  async takeOrders(
+    max = 10,
+    waitSeconds = 0,
+  ): Promise<readonly ReceivedOrder[]> {
     const r = await this.aws.sqs.send(
       new ReceiveMessageCommand({
         QueueUrl: this.ordersQueueUrl,
@@ -168,7 +198,10 @@ export class PubAws {
         ...body,
         messageId: m.MessageId ?? "",
         receiptHandle: m.ReceiptHandle,
-        receiveCount: Number.parseInt(m.Attributes?.ApproximateReceiveCount ?? "1", 10),
+        receiveCount: Number.parseInt(
+          m.Attributes?.ApproximateReceiveCount ?? "1",
+          10,
+        ),
       });
     }
     return out;
@@ -183,7 +216,12 @@ export class PubAws {
    */
   async completeOrder(receiptHandle: string): Promise<boolean> {
     try {
-      await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.ordersQueueUrl, ReceiptHandle: receiptHandle }));
+      await this.aws.sqs.send(
+        new DeleteMessageCommand({
+          QueueUrl: this.ordersQueueUrl,
+          ReceiptHandle: receiptHandle,
+        }),
+      );
       return true;
     } catch (e) {
       if (isExpiredReceiptHandle(e)) return false;
@@ -199,7 +237,11 @@ export class PubAws {
   async returnOrder(receiptHandle: string): Promise<boolean> {
     try {
       await this.aws.sqs.send(
-        new ChangeMessageVisibilityCommand({ QueueUrl: this.ordersQueueUrl, ReceiptHandle: receiptHandle, VisibilityTimeout: 0 }),
+        new ChangeMessageVisibilityCommand({
+          QueueUrl: this.ordersQueueUrl,
+          ReceiptHandle: receiptHandle,
+          VisibilityTimeout: 0,
+        }),
       );
       return true;
     } catch (e) {
@@ -213,21 +255,41 @@ export class PubAws {
    * delivered to the announcements queue and fan each out to the FIFO queue in the
    * patron's own group. Returns how many were fanned out.
    */
-  async fanOutAnnouncements(drinkFor: (patronId: string) => Drink = () => "beer", night: number = Date.now() % 1_000_000): Promise<number> {
+  async fanOutAnnouncements(
+    drinkFor: (patronId: string) => Drink = () => "beer",
+    night: number = Date.now() % 1_000_000,
+  ): Promise<number> {
     const r = await this.aws.sqs.send(
-      new ReceiveMessageCommand({ QueueUrl: this.announcementsQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0 }),
+      new ReceiveMessageCommand({
+        QueueUrl: this.announcementsQueueUrl,
+        MaxNumberOfMessages: 10,
+        WaitTimeSeconds: 0,
+      }),
     );
     let n = 0;
     for (const m of r.Messages ?? []) {
       if (!m.Body || !m.ReceiptHandle) continue;
-      const envelope = JSON.parse(m.Body) as { "detail-type"?: string; detail?: { patronId?: string } };
+      const envelope = JSON.parse(m.Body) as {
+        "detail-type"?: string;
+        detail?: { patronId?: string };
+      };
       const patronId = envelope.detail?.patronId;
       if (envelope["detail-type"] === "HappyHour" && patronId) {
         // The game's own night nonce: its intake drops orders stamped with another night.
-        await this.sendOrder({ patronId, drink: drinkFor(patronId), orderNo: 0, night });
+        await this.sendOrder({
+          patronId,
+          drink: drinkFor(patronId),
+          orderNo: 0,
+          night,
+        });
         n += 1;
       }
-      await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.announcementsQueueUrl, ReceiptHandle: m.ReceiptHandle }));
+      await this.aws.sqs.send(
+        new DeleteMessageCommand({
+          QueueUrl: this.announcementsQueueUrl,
+          ReceiptHandle: m.ReceiptHandle,
+        }),
+      );
     }
     return n;
   }
@@ -244,7 +306,13 @@ export class PubAws {
         QueueUrl: this.walkoutsQueueUrl,
         MessageGroupId: order.patronId,
         MessageDeduplicationId: `${order.messageId}-${order.receiveCount}`,
-        MessageBody: JSON.stringify({ patronId: order.patronId, drink: order.drink, orderNo: order.orderNo, night: order.night, receiveCount: order.receiveCount }),
+        MessageBody: JSON.stringify({
+          patronId: order.patronId,
+          drink: order.drink,
+          orderNo: order.orderNo,
+          night: order.night,
+          receiveCount: order.receiveCount,
+        }),
       }),
     );
     await this.completeOrder(order.receiptHandle);
@@ -261,14 +329,23 @@ export class PubAws {
    */
   async peekWalkouts(): Promise<readonly WalkoutRecord[]> {
     const r = await this.aws.sqs.send(
-      new ReceiveMessageCommand({ QueueUrl: this.walkoutsQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0, VisibilityTimeout: 0 }),
+      new ReceiveMessageCommand({
+        QueueUrl: this.walkoutsQueueUrl,
+        MaxNumberOfMessages: 10,
+        WaitTimeSeconds: 0,
+        VisibilityTimeout: 0,
+      }),
     );
     const out: WalkoutRecord[] = [];
     for (const m of r.Messages ?? []) {
       if (!m.Body || !m.ReceiptHandle) continue;
       try {
         const body = JSON.parse(m.Body) as OrderBody;
-        out.push({ ...body, messageId: m.MessageId ?? "", receiptHandle: m.ReceiptHandle });
+        out.push({
+          ...body,
+          messageId: m.MessageId ?? "",
+          receiptHandle: m.ReceiptHandle,
+        });
       } catch {
         // not an order body; leave it for whoever put it there
       }
@@ -278,7 +355,12 @@ export class PubAws {
 
   /** Remove one walkouts message (an entry from a night that is over). */
   async forgetWalkout(receiptHandle: string): Promise<void> {
-    await this.aws.sqs.send(new DeleteMessageCommand({ QueueUrl: this.walkoutsQueueUrl, ReceiptHandle: receiptHandle }));
+    await this.aws.sqs.send(
+      new DeleteMessageCommand({
+        QueueUrl: this.walkoutsQueueUrl,
+        ReceiptHandle: receiptHandle,
+      }),
+    );
   }
 
   /** Fresh start: empty the walkouts queue by receive-and-delete (no PurgeQueue on 1.0.54). */
@@ -286,7 +368,11 @@ export class PubAws {
     let n = 0;
     for (;;) {
       const r = await this.aws.sqs.send(
-        new ReceiveMessageCommand({ QueueUrl: this.walkoutsQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0 }),
+        new ReceiveMessageCommand({
+          QueueUrl: this.walkoutsQueueUrl,
+          MaxNumberOfMessages: 10,
+          WaitTimeSeconds: 0,
+        }),
       );
       const messages = r.Messages ?? [];
       if (messages.length === 0) return n;
@@ -308,20 +394,39 @@ export class PubAws {
    * (works on 1.0.265, NotImplemented on 1.0.54); otherwise receive-and-delete until
    * the queue answers empty. Reports how many went and which way.
    */
-  async clearOrders(): Promise<{ count: number; by: "purge" | "receive-and-delete"; purgeSupported: boolean }> {
+  async clearOrders(): Promise<{
+    count: number;
+    by: "purge" | "receive-and-delete";
+    purgeSupported: boolean;
+  }> {
     const before = await this.queueDepth();
     try {
-      await this.aws.sqs.send(new PurgeQueueCommand({ QueueUrl: this.ordersQueueUrl }));
-      return { count: before.visible + before.inFlight, by: "purge", purgeSupported: true };
+      await this.aws.sqs.send(
+        new PurgeQueueCommand({ QueueUrl: this.ordersQueueUrl }),
+      );
+      return {
+        count: before.visible + before.inFlight,
+        by: "purge",
+        purgeSupported: true,
+      };
     } catch (e) {
       if (!(e instanceof Error)) throw e;
       // AWS allows one PurgeQueue per queue per 60 seconds, and 1.0.265 enforces the same
       // (PurgeQueueInProgress): a startup purge followed by a short night hits it. The
       // build supports purge; this call just drains by hand.
-      if (e.name === "PurgeQueueInProgress") return { count: await this.drainOrders(), by: "receive-and-delete", purgeSupported: true };
+      if (e.name === "PurgeQueueInProgress")
+        return {
+          count: await this.drainOrders(),
+          by: "receive-and-delete",
+          purgeSupported: true,
+        };
       if (e.name !== "NotImplemented") throw e;
     }
-    return { count: await this.drainOrders(), by: "receive-and-delete", purgeSupported: false };
+    return {
+      count: await this.drainOrders(),
+      by: "receive-and-delete",
+      purgeSupported: false,
+    };
   }
 
   /**
@@ -332,7 +437,11 @@ export class PubAws {
     let n = 0;
     for (;;) {
       const r = await this.aws.sqs.send(
-        new ReceiveMessageCommand({ QueueUrl: this.ordersQueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0 }),
+        new ReceiveMessageCommand({
+          QueueUrl: this.ordersQueueUrl,
+          MaxNumberOfMessages: 10,
+          WaitTimeSeconds: 0,
+        }),
       );
       const messages = r.Messages ?? [];
       if (messages.length === 0) return n;
@@ -343,16 +452,27 @@ export class PubAws {
     }
   }
 
-  async queueDepth(queueUrl = this.ordersQueueUrl): Promise<{ visible: number; inFlight: number }> {
+  async queueDepth(
+    queueUrl = this.ordersQueueUrl,
+  ): Promise<{ visible: number; inFlight: number }> {
     const r = await this.aws.sqs.send(
       new GetQueueAttributesCommand({
         QueueUrl: queueUrl,
-        AttributeNames: ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"],
+        AttributeNames: [
+          "ApproximateNumberOfMessages",
+          "ApproximateNumberOfMessagesNotVisible",
+        ],
       }),
     );
     return {
-      visible: Number.parseInt(r.Attributes?.ApproximateNumberOfMessages ?? "0", 10),
-      inFlight: Number.parseInt(r.Attributes?.ApproximateNumberOfMessagesNotVisible ?? "0", 10),
+      visible: Number.parseInt(
+        r.Attributes?.ApproximateNumberOfMessages ?? "0",
+        10,
+      ),
+      inFlight: Number.parseInt(
+        r.Attributes?.ApproximateNumberOfMessagesNotVisible ?? "0",
+        10,
+      ),
     };
   }
 
@@ -370,14 +490,19 @@ export class PubAws {
           status: { S: "OPEN" },
           owed: { N: "0" },
           drinks: { N: "0" },
-
         },
       }),
     );
   }
 
   async readTab(patronId: string): Promise<Tab | null> {
-    const r = await this.aws.dynamo.send(new GetItemCommand({ TableName: this.tabsTable, Key: { patronId: { S: patronId } }, ConsistentRead: true }));
+    const r = await this.aws.dynamo.send(
+      new GetItemCommand({
+        TableName: this.tabsTable,
+        Key: { patronId: { S: patronId } },
+        ConsistentRead: true,
+      }),
+    );
     const i = r.Item;
     if (!i) return null;
     return {
@@ -397,14 +522,20 @@ export class PubAws {
    * `chargeKey`. Charged ids live in a string set so an old order returning late is
    * caught too. Returns false when the condition failed (the "tab protected" moment).
    */
-  async chargeTab(patronId: string, drink: Drink, orderId: string, price = PRICES[drink]): Promise<boolean> {
+  async chargeTab(
+    patronId: string,
+    drink: Drink,
+    orderId: string,
+    price = PRICES[drink],
+  ): Promise<boolean> {
     try {
       await this.aws.dynamo.send(
         new UpdateItemCommand({
           TableName: this.tabsTable,
           Key: { patronId: { S: patronId } },
           UpdateExpression: "ADD owed :price, drinks :one, charged :ids",
-          ConditionExpression: "(attribute_not_exists(charged) OR NOT contains(charged, :id)) AND #st = :open",
+          ConditionExpression:
+            "(attribute_not_exists(charged) OR NOT contains(charged, :id)) AND #st = :open",
           ExpressionAttributeNames: { "#st": "status" },
           ExpressionAttributeValues: {
             ":price": { N: price.toFixed(2) },
@@ -435,7 +566,10 @@ export class PubAws {
           UpdateExpression: "SET #st = :settled",
           ConditionExpression: "#st = :open",
           ExpressionAttributeNames: { "#st": "status" },
-          ExpressionAttributeValues: { ":settled": { S: "SETTLED" }, ":open": { S: "OPEN" } },
+          ExpressionAttributeValues: {
+            ":settled": { S: "SETTLED" },
+            ":open": { S: "OPEN" },
+          },
           ReturnValues: "ALL_NEW",
         }),
       );
@@ -447,24 +581,36 @@ export class PubAws {
   }
 
   async markWalkout(patronId: string): Promise<void> {
-    await this.aws.dynamo.send(
-      new UpdateItemCommand({
-        TableName: this.tabsTable,
-        Key: { patronId: { S: patronId } },
-        UpdateExpression: "SET #st = :w",
-        ConditionExpression: "#st = :open",
-        ExpressionAttributeNames: { "#st": "status" },
-        ExpressionAttributeValues: { ":w": { S: "WALKED_OUT" }, ":open": { S: "OPEN" } },
-      }),
-    ).catch((e: unknown) => {
-      if (!(e instanceof ConditionalCheckFailedException)) throw e;
-    });
+    await this.aws.dynamo
+      .send(
+        new UpdateItemCommand({
+          TableName: this.tabsTable,
+          Key: { patronId: { S: patronId } },
+          UpdateExpression: "SET #st = :w",
+          ConditionExpression: "#st = :open",
+          ExpressionAttributeNames: { "#st": "status" },
+          ExpressionAttributeValues: {
+            ":w": { S: "WALKED_OUT" },
+            ":open": { S: "OPEN" },
+          },
+        }),
+      )
+      .catch((e: unknown) => {
+        if (!(e instanceof ConditionalCheckFailedException)) throw e;
+      });
   }
 
   // S3 ----------------------------------------------------------------------
 
   /** PRD 6.7: one receipt per served drink. Behaviour 8: versioning keeps earlier writes. */
-  async writeReceipt(patronId: string, orderNo: number, drink: Drink, price: number, bartenderBac: number, note = ""): Promise<string> {
+  async writeReceipt(
+    patronId: string,
+    orderNo: number,
+    drink: Drink,
+    price: number,
+    bartenderBac: number,
+    note = "",
+  ): Promise<string> {
     const key = `receipts/${patronId}/${String(orderNo).padStart(3, "0")}.txt`;
     const servedAt = new Date().toISOString();
     await this.aws.s3.send(
@@ -473,28 +619,54 @@ export class PubAws {
         Key: key,
         Body: `${patronId}\n${drink}\n£${price.toFixed(2)}\n${servedAt}\nbartender BAC ${bartenderBac}${note ? `\n${note}` : ""}\n`,
         ContentType: "text/plain",
-        Metadata: { drink, price: price.toFixed(2), servedat: servedAt, bartenderbac: String(bartenderBac) },
+        Metadata: {
+          drink,
+          price: price.toFixed(2),
+          servedat: servedAt,
+          bartenderbac: String(bartenderBac),
+        },
       }),
     );
     return key;
   }
 
-  async listReceipts(limit = 8): Promise<readonly { key: string; lastModified: Date }[]> {
-    const r = await this.aws.s3.send(new ListObjectsV2Command({ Bucket: NAMES.receiptsBucket, Prefix: "receipts/" }));
+  async listReceipts(
+    limit = 8,
+  ): Promise<readonly { key: string; lastModified: Date }[]> {
+    const r = await this.aws.s3.send(
+      new ListObjectsV2Command({
+        Bucket: NAMES.receiptsBucket,
+        Prefix: "receipts/",
+      }),
+    );
     return (r.Contents ?? [])
-      .flatMap((o) => (o.Key && o.LastModified ? [{ key: o.Key, lastModified: o.LastModified }] : []))
+      .flatMap((o) =>
+        o.Key && o.LastModified
+          ? [{ key: o.Key, lastModified: o.LastModified }]
+          : [],
+      )
       .sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime())
       .slice(0, limit);
   }
 
   /** PRD 6.7: the newest receipts with their metadata and whether a correction exists. */
-  async wallFrames(limit = 8, nameOf: (patronId: string) => string = (id) => id): Promise<readonly ReceiptFrame[]> {
+  async wallFrames(
+    limit = 8,
+    nameOf: (patronId: string) => string = (id) => id,
+  ): Promise<readonly ReceiptFrame[]> {
     const newest = await this.listReceipts(limit);
     const frames: ReceiptFrame[] = [];
     for (const { key, lastModified } of newest) {
       const [head, versions] = await Promise.all([
-        this.aws.s3.send(new HeadObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key })),
-        this.aws.s3.send(new ListObjectVersionsCommand({ Bucket: NAMES.receiptsBucket, Prefix: key })),
+        this.aws.s3.send(
+          new HeadObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }),
+        ),
+        this.aws.s3.send(
+          new ListObjectVersionsCommand({
+            Bucket: NAMES.receiptsBucket,
+            Prefix: key,
+          }),
+        ),
       ]);
       const meta = head.Metadata ?? {};
       const patronId = key.split("/")[1] ?? "";
@@ -517,7 +689,12 @@ export class PubAws {
   }
 
   async countReceipts(): Promise<number> {
-    const r = await this.aws.s3.send(new ListObjectsV2Command({ Bucket: NAMES.receiptsBucket, Prefix: "receipts/" }));
+    const r = await this.aws.s3.send(
+      new ListObjectsV2Command({
+        Bucket: NAMES.receiptsBucket,
+        Prefix: "receipts/",
+      }),
+    );
     return r.KeyCount ?? r.Contents?.length ?? 0;
   }
 
@@ -526,22 +703,37 @@ export class PubAws {
    * through the trusted agent, so the browser can get them same-origin. The presigned URL
    * is returned too and sent as a header, so a curious player can see it was real.
    */
-  async fetchReceipt(key: string): Promise<{ body: Buffer; contentType: string; presignedUrl: string }> {
+  async fetchReceipt(
+    key: string,
+  ): Promise<{ body: Buffer; contentType: string; presignedUrl: string }> {
     const presignedUrl = await this.presignReceipt(key);
-    const r = await this.aws.s3.send(new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }));
+    const r = await this.aws.s3.send(
+      new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }),
+    );
     const bytes = await r.Body?.transformToByteArray();
-    return { body: Buffer.from(bytes ?? new Uint8Array()), contentType: r.ContentType ?? "text/plain", presignedUrl };
+    return {
+      body: Buffer.from(bytes ?? new Uint8Array()),
+      contentType: r.ContentType ?? "text/plain",
+      presignedUrl,
+    };
   }
 
   /** Behaviour 8: a presigned GET the emulator serves. */
   async presignReceipt(key: string): Promise<string> {
-    return getSignedUrl(this.aws.s3, new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }), { expiresIn: 300 });
+    return getSignedUrl(
+      this.aws.s3,
+      new GetObjectCommand({ Bucket: NAMES.receiptsBucket, Key: key }),
+      { expiresIn: 300 },
+    );
   }
 
   // EventBridge -------------------------------------------------------------
 
   /** PRD 6.6: one event per seated patron. Behaviour 7. */
-  async announceHappyHour(patronIds: readonly string[], drink: Drink = "beer"): Promise<number> {
+  async announceHappyHour(
+    patronIds: readonly string[],
+    drink: Drink = "beer",
+  ): Promise<number> {
     if (patronIds.length === 0) return 0;
     const r = await this.aws.events.send(
       new PutEventsCommand({
@@ -560,30 +752,59 @@ export class PubAws {
 
   /** PRD 6.8: batched every 5 seconds by the game loop. Behaviour 9. */
   async putMetrics(values: Readonly<Record<string, number>>): Promise<void> {
-    const data = Object.entries(values).map(([MetricName, Value]) => ({ MetricName, Value, Unit: "Count" as const }));
+    const data = Object.entries(values).map(([MetricName, Value]) => ({
+      MetricName,
+      Value,
+      Unit: "Count" as const,
+    }));
     if (data.length === 0) return;
-    await this.aws.cloudwatch.send(new PutMetricDataCommand({ Namespace: NAMES.metricsNamespace, MetricData: data }));
+    await this.aws.cloudwatch.send(
+      new PutMetricDataCommand({
+        Namespace: NAMES.metricsNamespace,
+        MetricData: data,
+      }),
+    );
   }
 
   /** Behaviour 9: the inspector's mood is the alarm state, as CloudWatch evaluates it. */
   async alarmState(): Promise<{ state: AlarmState; reason: string }> {
-    const r = await this.aws.cloudwatch.send(new DescribeAlarmsCommand({ AlarmNames: [NAMES.walkoutsAlarm] }));
+    const r = await this.aws.cloudwatch.send(
+      new DescribeAlarmsCommand({ AlarmNames: [NAMES.walkoutsAlarm] }),
+    );
     const a = r.MetricAlarms?.[0];
     const state = a?.StateValue;
-    return { state: state === "OK" || state === "ALARM" || state === "INSUFFICIENT_DATA" ? state : "UNKNOWN", reason: a?.StateReason ?? "" };
+    return {
+      state:
+        state === "OK" || state === "ALARM" || state === "INSUFFICIENT_DATA"
+          ? state
+          : "UNKNOWN",
+      reason: a?.StateReason ?? "",
+    };
   }
 
   /** Behaviour 9: the scoreboard reads back what PutMetricData sent, summed over the last minute. */
-  async lastMinuteSums(metricNames: readonly string[]): Promise<Record<string, number>> {
+  async lastMinuteSums(
+    metricNames: readonly string[],
+  ): Promise<Record<string, number>> {
     const end = new Date();
     const start = new Date(end.getTime() - 60_000);
     const out: Record<string, number> = {};
     await Promise.all(
       metricNames.map(async (name) => {
         const r = await this.aws.cloudwatch.send(
-          new GetMetricStatisticsCommand({ Namespace: NAMES.metricsNamespace, MetricName: name, StartTime: start, EndTime: end, Period: 60, Statistics: ["Sum"] }),
+          new GetMetricStatisticsCommand({
+            Namespace: NAMES.metricsNamespace,
+            MetricName: name,
+            StartTime: start,
+            EndTime: end,
+            Period: 60,
+            Statistics: ["Sum"],
+          }),
         );
-        out[name] = (r.Datapoints ?? []).reduce((sum, d) => sum + (d.Sum ?? 0), 0);
+        out[name] = (r.Datapoints ?? []).reduce(
+          (sum, d) => sum + (d.Sum ?? 0),
+          0,
+        );
       }),
     );
     return out;
