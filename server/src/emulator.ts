@@ -38,9 +38,8 @@ export class EmulatorNotRunningError extends Error {
 const INSTALL_HINT = [
   "Start it in another terminal:",
   "  aws-emulator                      # serves https://127.0.0.1:9297",
-  "or install it first (Amazon network, after mwinit):",
-  "  curl -fsSL -b ~/.midway/cookie https://example.invalid/prod.sh | bash",
-  '  export PATH="$HOME/.local/bin:$PATH"',
+  "or install it first, see the getting started guide:",
+  "  https://docs.aws.amazon.com/emulator/latest/userguide/getting-started.html?trk=7fcac8e0-008e-4fe0-8e3d-f72d7381e919&sc_channel=el",
   "Another port: EMULATOR_PORT=<port> npm run dev",
 ].join("\n");
 

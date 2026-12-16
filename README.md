@@ -1,6 +1,6 @@
 # Chaos Pub
 
-An SQS fidelity test dressed as a pub game. You are the bartender in a low-poly London ale house. Every drink order is a message in a FIFO queue grouped by patron, tabs live in a DynamoDB table with an idempotency condition, receipts are versioned S3 objects on the picture wall, happy hour arrives through an EventBridge rule, and the scoreboard reads from CloudWatch. All of it runs against [AWS Emulator](https://example.invalid) on your machine; no AWS account is used.
+An SQS fidelity test dressed as a pub game. You are the bartender in a low-poly London ale house. Every drink order is a message in a FIFO queue grouped by patron, tabs live in a DynamoDB table with an idempotency condition, receipts are versioned S3 objects on the picture wall, happy hour arrives through an EventBridge rule, and the scoreboard reads from CloudWatch. All of it runs against [AWS Emulator](https://github.com/aws/aws-emulator) on your machine; no AWS account is used.
 
 The design is in `PRD.md`. This README is the two-minute start.
 
